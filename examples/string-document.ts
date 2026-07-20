@@ -1,6 +1,5 @@
-import * as Automerge from "@automerge/automerge";
-
 import {
+  Automerge,
   InMemoryStorage,
   createAdamant,
   type BlameAllResult,

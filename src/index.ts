@@ -1,3 +1,5 @@
+export * as Automerge from "@automerge/automerge";
+
 export {
   AdamantDocument,
   AdamantRepository,

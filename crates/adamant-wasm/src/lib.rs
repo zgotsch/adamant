@@ -167,6 +167,7 @@ struct Traversal<'a> {
     doc: &'a Automerge,
     heads: Option<&'a [ChangeHash]>,
     visited: HashSet<ObjId>,
+    mark_operation_ids: HashSet<ObjId>,
     change_hashes: BTreeSet<String>,
     values: Vec<ValueBlameEntry>,
     text_spans: Vec<TextBlameSpan>,
@@ -178,6 +179,7 @@ impl<'a> Traversal<'a> {
             doc,
             heads,
             visited: HashSet::new(),
+            mark_operation_ids: mark_operation_ids(doc),
             change_hashes: BTreeSet::new(),
             values: Vec::new(),
             text_spans: Vec::new(),
@@ -289,7 +291,11 @@ impl<'a> Traversal<'a> {
             None => self.doc.list_range(object, ..).collect::<Vec<_>>(),
         }
         .into_iter()
-        .map(|item| (text_value_width(&item.value), item.id()))
+        .filter_map(|item| {
+            let operation_id = item.id();
+            (!self.mark_operation_ids.contains(&operation_id))
+                .then(|| (text_value_width(&item.value), operation_id))
+        })
         .collect();
 
         let mut start = 0;
@@ -399,6 +405,26 @@ fn value_ref_kind(value: &ValueRef<'_>) -> ValueKind {
         ValueRef::Object(ObjType::List) => ValueKind::List,
         ValueRef::Object(ObjType::Text) => ValueKind::Text,
     }
+}
+
+fn mark_operation_ids(doc: &Automerge) -> HashSet<ObjId> {
+    let mut result = HashSet::new();
+    for change in doc.get_changes(&[]) {
+        let actor = change.actor_id().clone();
+        let start = change.start_op().get();
+        for (offset, operation) in change.decode().operations.into_iter().enumerate() {
+            if matches!(
+                operation.action,
+                automerge::legacy::OpType::MarkBegin(_) | automerge::legacy::OpType::MarkEnd(_)
+            ) {
+                // list_range includes zero-width formatting mark boundaries but does
+                // not expose their action. Decode their IDs once so text traversal
+                // stays linear and can exclude them without inspecting mark values.
+                result.insert(ObjId::Id(start + offset as u64, actor.clone(), 0));
+            }
+        }
+    }
+    result
 }
 
 fn text_value_width(value: &ValueRef<'_>) -> usize {

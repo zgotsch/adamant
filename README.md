@@ -33,7 +33,7 @@ bun add ../adamant
 ## Quick start
 
 ```ts
-import { InMemoryStorage, createAdamant } from "adamant";
+import { Automerge, InMemoryStorage, createAdamant } from "adamant";
 
 type Contract = {
   title: string;
@@ -67,7 +67,7 @@ await contract.change(
     reason: "Clarify payment terms",
   },
   (draft) => {
-    draft.body = "Payment is due within 30 calendar days.";
+    Automerge.splice(draft, ["body"], 15, 2, "within");
   },
 );
 
@@ -212,8 +212,17 @@ bun run check
 WASM build. `check` regenerates the checked-in bindings before testing and
 packaging, preventing Rust source changes from leaving a stale binary behind.
 
-The package pins `@automerge/automerge` 3.3.2 and Rust `automerge` 0.10.0 so the
-JavaScript-produced document bytes and Rust reader stay format-compatible.
+The package independently pins JavaScript `@automerge/automerge` 3.3.2 and
+Rust `automerge` 0.10.0. Those packages have separate release lines, so their
+version numbers are not expected to match. The JavaScript package uses its own
+bundled Automerge WASM core; Adamant's Rust/WASM helper is a second,
+read-only consumer of the serialized document. Their contract is therefore the
+Automerge binary format plus matching UTF-16 text semantics, covered by
+cross-language provenance tests. Upgrade either pin as a compatibility change
+and run the complete check suite. Adamant re-exports its pinned JavaScript
+namespace as `Automerge`; use that namespace for `splice`, `mark`, and related
+helpers inside Adamant change callbacks rather than importing an unrelated
+application copy.
 
 See [`docs/design.md`](docs/design.md) for the motivating server-side document
 system. Template execution, PostgreSQL schemas, HTTP APIs, caching, and product

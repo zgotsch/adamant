@@ -1,7 +1,11 @@
 use std::collections::BTreeSet;
 
 use adamant_wasm::{PathElement, ValueAddress, ValueBlameEntry, ValueKind, blame_all};
-use automerge::{AutoCommit, ChangeHash, ObjType, ROOT, TextEncoding, transaction::Transactable};
+use automerge::{
+    AutoCommit, ChangeHash, ObjType, ROOT, TextEncoding,
+    marks::{ExpandMark, Mark},
+    transaction::Transactable,
+};
 
 fn utf16_doc() -> AutoCommit {
     AutoCommit::new_with_encoding(TextEncoding::Utf16CodeUnit)
@@ -124,6 +128,46 @@ fn coalesces_adjacent_text_by_change_and_uses_utf16_offsets()
             (3, 2, original.to_string()),
         ]
     );
+    Ok(())
+}
+
+#[test]
+fn ignores_formatting_marks_and_attributes_visible_blocks() -> Result<(), Box<dyn std::error::Error>>
+{
+    let mut doc = utf16_doc();
+    let body = doc.put_object(&ROOT, "body", ObjType::Text)?;
+    doc.splice_text(&body, 0, 0, "A😀BC")?;
+    let original = doc.commit().expect("initial text change");
+
+    doc.mark(
+        &body,
+        Mark::new("strong".to_owned(), true, 0, 3),
+        ExpandMark::Both,
+    )?;
+    doc.mark(
+        &body,
+        Mark::new("link".to_owned(), "https://example.com", 0, 3),
+        ExpandMark::None,
+    )?;
+    let formatting = doc.commit().expect("formatting change");
+
+    doc.split_block(&body, 3)?;
+    let block = doc.commit().expect("block change");
+
+    let result = blame_all(&doc.save(), None)?;
+    assert_eq!(
+        result
+            .text_spans
+            .iter()
+            .map(|span| (span.start, span.length, span.change_hash.clone()))
+            .collect::<Vec<_>>(),
+        vec![
+            (0, 3, original.to_string()),
+            (3, 1, block.to_string()),
+            (4, 2, original.to_string()),
+        ]
+    );
+    assert!(!result.change_hashes.contains(&formatting.to_string()));
     Ok(())
 }
 

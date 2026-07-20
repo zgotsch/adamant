@@ -65,6 +65,48 @@ describe("blameAll", () => {
     });
   });
 
+  test("reads formatting marks written by the JavaScript Automerge build", async () => {
+    const storage = new InMemoryStorage<Metadata>();
+    const document = await createAdamant({ storage }).create<TextDocument>(
+      "doc",
+      { body: "A😀BC" },
+      { actor: "template", reason: "initial" },
+    );
+    const initialHash = (await document.read()).heads[0];
+    if (initialHash === undefined) throw new Error("missing initial change");
+
+    const formatting = await document.change(
+      { actor: "alice", reason: "format text" },
+      (draft) => {
+        Automerge.mark(
+          draft,
+          ["body"],
+          { start: 0, end: 3, expand: "both" },
+          "strong",
+          true,
+        );
+        Automerge.mark(
+          draft,
+          ["body"],
+          { start: 0, end: 3, expand: "none" },
+          "link",
+          "https://example.com",
+        );
+      },
+    );
+    if (formatting.kind !== "committed") throw new Error("expected commit");
+
+    const blame = await document.blameAll();
+    expect(blame.textSpans).toHaveLength(1);
+    expect(blame.textSpans[0]).toMatchObject({
+      path: ["body"],
+      start: 0,
+      length: 5,
+      changeHash: initialHash,
+    });
+    expect(blame.changes[formatting.change.hash]).toBeUndefined();
+  });
+
   test("reports the visible winner and all concurrent scalar candidates", async () => {
     const storage = new InMemoryStorage<Metadata>();
     const document = await createAdamant({ storage }).create<TextDocument>(

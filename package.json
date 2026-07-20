@@ -27,8 +27,8 @@
     "test:rust": "cargo test --manifest-path crates/adamant-wasm/Cargo.toml --all-features",
     "format:rust": "cargo fmt --manifest-path crates/adamant-wasm/Cargo.toml -- --check",
     "lint:rust": "cargo clippy --manifest-path crates/adamant-wasm/Cargo.toml --all-targets --all-features -- -D warnings",
-    "example:basic": "bun run build:js && bun examples/basic.ts",
-    "example:string-document": "bun run build:js && bun examples/string-document.ts",
+    "example:basic": "bun run --silent build:js && bun examples/basic.ts",
+    "example:string-document": "bun run --silent build:js && bun examples/string-document.ts",
     "typecheck": "tsc --noEmit",
     "check": "bun run build:wasm && bun run typecheck && bun test && bun run test:rust && bun run format:rust && bun run lint:rust && bun run build:js",
     "prepack": "bun run check"

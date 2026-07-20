@@ -8,8 +8,9 @@ Run the smallest end-to-end example from the repository root:
 bun run example:basic
 ```
 
-[`basic.ts`](./basic.ts) creates a document, changes its text with attached
-metadata, reads the current snapshot, and computes `blameAll`.
+[`basic.ts`](./basic.ts) creates a document, edits its collaborative `body`
+with the re-exported `Automerge.splice` helper, and computes character-level
+`blameAll` provenance.
 
 ## String document
 

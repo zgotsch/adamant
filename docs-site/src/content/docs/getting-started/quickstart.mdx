@@ -1,0 +1,95 @@
+---
+title: Quickstart
+description: Define a typed value model and commit its first revision.
+---
+
+import { Aside, Card, CardGrid } from '@astrojs/starlight/components';
+
+Define deterministic operations, register them in a model, then create a handle. Every successful transaction advances a branch to one immutable revision.
+
+## Define one operation
+
+```ts title="quickstart.ts"
+import {
+  InMemoryStorage,
+  createVersionedValueEngine,
+  defineOperation,
+  jsonStateCodec,
+  type VersionedValueModel,
+} from "adamant";
+
+type Counter = { value: number };
+
+const add = defineOperation<
+  Counter,
+  { amount: number },
+  { value: number }
+>({
+  type: "counter.add",
+  version: 1,
+  apply(state, input) {
+    const value = state.value + input.amount;
+    return {
+      state: { value },
+      output: { value },
+    };
+  },
+});
+```
+
+An operation is versioned and deterministic. It receives the current state and durable input, then returns the next state and a typed output.
+
+## Register the model
+
+```ts
+const model: VersionedValueModel<Counter> = {
+  stateCodec: jsonStateCodec<Counter>(1),
+  operations: [add],
+  validate: (state) => state.value >= 0,
+};
+
+const engine = createVersionedValueEngine({
+  model,
+  storage: new InMemoryStorage(),
+});
+```
+
+The model is Adamant’s deterministic boundary. It owns state encoding, registered operation versions, validation, and optional provenance behavior.
+
+## Create and transact
+
+```ts
+const counter = await engine.create("primary", { value: 0 });
+
+const committed = await counter.transact(
+  { actorId: "alice", intent: "Add three" },
+  (tx) => tx.exec(add, { amount: 3 }).value,
+  { idempotencyKey: "primary:add-three:v1" },
+);
+
+console.log(committed.value.value); // 3
+console.log((await counter.snapshot()).state.value); // 3
+```
+
+<Aside type="note" title="The root revision">
+  `create()` produces a special zero-operation root revision. Treat its state as a valid bootstrap shell. Content that requires attribution should be introduced by the first ordinary transaction.
+</Aside>
+
+## What happened
+
+<CardGrid>
+  <Card title="1 · Evaluated">
+    Adamant cloned the base state, decoded the operation input, ran `apply`, and captured its typed output.
+  </Card>
+  <Card title="2 · Validated">
+    Intermediate safety ran when configured, then the complete result passed the model’s final validation.
+  </Card>
+  <Card title="3 · Committed">
+    The revision, operation, branch state, provenance, and idempotency record crossed the storage boundary together.
+  </Card>
+  <Card title="4 · Addressable">
+    The base and result are immutable revisions. A branch can point to either, but never between their operations.
+  </Card>
+</CardGrid>
+
+Next, learn the [revision and materialization model](/concepts/mental-model/) or start defining your [domain model](/concepts/model/).

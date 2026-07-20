@@ -1,0 +1,52 @@
+---
+title: Scope and non-goals
+description: Understand Adamant's current boundaries and application-owned responsibilities.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Adamant provides durable semantic history beneath your application. It is deliberately generic and does not claim to solve domain behavior, production persistence, or live collaboration by itself.
+
+## Responsibility boundary
+
+<div class="scope-table not-content">
+  <div class="head"><span>Adamant provides</span><span>Your application provides</span></div>
+  <div><span>Immutable revision DAG</span><span>Semantic diff and merge policy</span></div>
+  <div><span>Plan, preview, rebase, and CAS</span><span>Operation preconditions and conflict meaning</span></div>
+  <div><span>Provenance projection primitives</span><span>Domain regions and source extraction</span></div>
+  <div><span>Storage transaction contract</span><span>Production database adapter</span></div>
+  <div><span>Durable semantic operations</span><span>CRDT, cursors, presence, and keystrokes</span></div>
+  <div><span>Format version boundaries</span><span>Historical codecs and migrations</span></div>
+</div>
+
+## Storage
+
+Only the in-memory adapter ships today. PostgreSQL, SQLite, object storage, distributed transactions, retention, backup policy, and operational monitoring belong in a production adapter.
+
+## Rebase
+
+`plan.rebase()` runs the original callback at the latest head. Applications express semantic rebasing through stable targets, operation preconditions, and reported conflicts. Adamant does not infer a universal command transformation.
+
+## Merge
+
+Adamant stores and verifies a revision DAG and supports first-parent merge transitions. It does not provide a universal semantic diff, conflict resolver, or Git-like merge algorithm.
+
+## Collaboration
+
+Adamant is intended to be durable semantic history beneath a live editor. It is not a CRDT, Operational Transformation implementation, presence service, cursor protocol, or permanent keystroke log.
+
+## Projections
+
+Current provenance required for live reads is synchronous. Outbox events and generic projection deltas are persistence primitives; workers, cursors, retries, and application-specific indexes remain external.
+
+## Evolution
+
+Operation type/version registration and versioned state codecs define the durable compatibility boundary. Applications must retain historical behavior or perform explicit migrations. Checkpoint, provenance, integrity, and idempotency formats evolve independently.
+
+## Domain behavior
+
+Authorization, semantic operation preconditions, application-specific reversals, cross-value uniqueness, rendering, editor UI, and source extraction remain outside the engine.
+
+<Aside type="note" title="Design posture">
+  These boundaries are intentional extension points, not accidental omissions. Read the [product design brief](https://github.com/zgotsch/adamant/blob/main/docs/event_sourced_versioned_value_engine_design_brief.md) for the requirements and tensions behind them.
+</Aside>

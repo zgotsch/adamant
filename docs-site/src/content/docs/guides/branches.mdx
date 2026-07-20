@@ -1,0 +1,78 @@
+---
+title: Branches, merges, and replay
+description: Navigate immutable revisions with movable branch heads.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import RevisionGraph from '../../../components/RevisionGraph.astro';
+
+Branches are mutable names for immutable revisions. Use them for proposals and divergent work without copying or rewriting existing history.
+
+<RevisionGraph interactive />
+
+## Create a branch
+
+```ts
+await document.branches.create("proposal", {
+  from: inserted.revision.id,
+});
+
+const proposal = await engine.open("contract-42", {
+  branch: "proposal",
+});
+```
+
+Branch creation reconstructs and validates the target revision, then stores a complete materialization and current provenance projection for the new branch.
+
+## List and move branches
+
+```ts
+const branches = await document.branches.list();
+
+await document.branches.update("proposal", {
+  expected: currentProposalHead,
+  head: targetRevisionId,
+});
+```
+
+Moves use compare-and-swap. A branch can point only to a revision belonging to the same versioned value.
+
+## Historical snapshots
+
+```ts
+const oldSnapshot = await document.snapshot({
+  revision: targetRevisionId,
+});
+```
+
+Adamant walks the revision’s first-parent path to the nearest checkpoint, then replays ordered operations to the requested revision. The reconstructed state is validated and its hash must match the revision manifest.
+
+## Merge revisions
+
+Adamant stores and verifies a revision DAG but does not invent domain merge semantics. Application code first decides how the result should be constructed, then records the other parent:
+
+```ts
+const merged = await document.merge(
+  proposalHeadRevisionId,
+  { actorId: "alice", intent: "Accept proposal" },
+  (tx) => {
+    tx.exec(acceptProposal, { proposalRevisionId });
+  },
+);
+```
+
+Operations always apply to and replay from the first parent. Additional parents preserve topology and audit context.
+
+<Aside type="note" title="Not Git and not a CRDT">
+  Adamant provides revision topology, CAS, planning, and extension points. Semantic diff, conflict resolution, command transformation, cursor state, presence, and keystroke synchronization remain application concerns.
+</Aside>
+
+## Rebuild a materialization
+
+```ts
+await document.rebuild({ fromRoot: true });
+```
+
+Rebuild replays the complete first-parent history and compare-and-swap replaces the branch’s state and provenance at the unchanged head. This is useful after repairing a rebuildable projection or checking a suspected materialization drift.
+
+Storage must perform the replacement even when `expectedRevisionId` and the resulting head ID are identical.

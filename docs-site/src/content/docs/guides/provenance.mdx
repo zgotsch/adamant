@@ -1,0 +1,126 @@
+---
+title: Provenance
+description: Resolve current attribution, external sources, and historical derivation.
+---
+
+import { Aside, Card, CardGrid } from '@astrojs/starlight/components';
+
+Adamant deliberately separates who made a change from what informed the resulting content. This prevents actor metadata from being mistaken for evidence or source lineage.
+
+## Three distinct relationships
+
+<CardGrid>
+  <Card title="Attribution">
+    Transition and operation metadata answer who or what performed the current change, when it happened, and with what intent.
+  </Card>
+  <Card title="External source">
+    Source bindings connect output paths to records, files, URLs, fields, or other evidence outside the revision graph.
+  </Card>
+  <Card title="Internal derivation">
+    Derivation edges relate new output paths to one or more earlier outputs with a named relationship and optional confidence.
+  </Card>
+</CardGrid>
+
+## Project current attribution
+
+An operation can set, remove, or clear attribution for application-defined regions:
+
+```ts
+return {
+  state: nextState,
+  output: { inserted: input.text },
+  provenance: [
+    {
+      kind: "set",
+      region: {
+        clauseId: input.id,
+        field: "text",
+      },
+      outputPath: ["inserted"],
+    },
+  ],
+};
+```
+
+The stored projection records an `OutputRef` for the operation output that currently owns the region. It advances atomically with branch state.
+
+## Resolve current origin
+
+```ts
+const [origin] = await document.provenance.resolve({
+  clauseId: "payment",
+  field: "text",
+});
+
+console.log(origin.operation.type);
+console.log(origin.attribution.operation);
+console.log(origin.sources);
+console.log(origin.derivations);
+```
+
+Production adapters can implement `queryProvenance()` to use an exact-key, interval, tree-path, or domain-specific index. Its result must identify the requested branch revision and return a superset of entries matching the model’s `matches` rule.
+
+## Attach an external source
+
+```ts
+tx.attachSource(clause.output("inserted"), {
+  source: {
+    type: "crm-field",
+    id: "payment-terms",
+    version: 7,
+  },
+  relationship: "authoritative-input",
+  confidence: 1,
+});
+```
+
+The target must be an output produced in the current transition. The source reference is durable data and can include a version, region, and metadata.
+
+## Record internal derivation
+
+```ts
+tx.derive(rewrite.output("text"), {
+  inputs: [
+    original.output("text"),
+    policySummary.output("text"),
+  ],
+  relationship: "synthesized-from",
+});
+```
+
+Use `trace()` to traverse the resulting many-to-many graph:
+
+```ts
+const graph = await document.provenance.trace(region, {
+  direction: "ancestors",
+  depth: 6,
+});
+```
+
+The trace contains output, operation, and external-source nodes connected by named edges.
+
+<Aside type="caution" title="Honest provenance">
+  Do not claim relationships at a finer resolution than your application can justify. A coarse but accurate region is better than precise-looking fabricated lineage.
+</Aside>
+
+## Projection invariants
+
+A provenance model can validate that current entries still point to meaningful regions:
+
+```ts
+provenance: {
+  key: (region) => region.clauseId,
+  validate(state, entries) {
+    return entries.flatMap((entry) =>
+      state.clauses[entry.region.clauseId] === undefined
+        ? [{
+            code: "missing-clause",
+            message: "Provenance points to a missing clause",
+          }]
+        : [],
+    );
+  },
+}
+```
+
+Projection validation runs with creation, transition, replay, and rebuild boundaries so attribution cannot silently drift from state.

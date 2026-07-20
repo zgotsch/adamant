@@ -1,0 +1,131 @@
+---
+title: Define a model
+description: Configure state encoding, operations, validation, and provenance.
+---
+
+import { Aside, Card, CardGrid } from '@astrojs/starlight/components';
+
+`VersionedValueModel<State, Region>` is the main application boundary. Its functions and registered objects determine how durable history is encoded, validated, replayed, and explained.
+
+```ts
+interface VersionedValueModel<State, Region = unknown> {
+  readonly stateCodec: StateCodec<State>;
+  readonly operations: readonly OperationDefinition<
+    State,
+    any,
+    any,
+    Region
+  >[];
+
+  validate(
+    state: State,
+    context: ValidationContext,
+  ): ValidatorResult;
+
+  validateIntermediate?(
+    state: State,
+    context: ValidationContext,
+  ): ValidatorResult;
+
+  readonly provenance?: ProvenanceModel<State, Region>;
+}
+```
+
+## State codec
+
+The codec encodes current state and checkpoints with an explicit schema version.
+
+```ts
+interface StateCodec<State> {
+  readonly version: number;
+  encode(state: State, version?: number): Uint8Array;
+  decode(encoded: Uint8Array, version: number): State;
+  clone?(state: State): State;
+}
+```
+
+Historical replay can ask a codec to decode and re-encode an older version to verify its recorded hash. Retain historical encoders and decoders or perform an explicit migration before removing them.
+
+For JSON-safe values, start with:
+
+```ts
+const codec = jsonStateCodec<MyState>(1);
+```
+
+## Operation registry
+
+Register every durable `type` and payload `version` that can appear in history:
+
+```ts
+const model: VersionedValueModel<DocumentState, Region> = {
+  stateCodec: jsonStateCodec<DocumentState>(1),
+  operations: [insertClauseV1, rewriteClauseV1, tagClauseV1],
+  validate: validateDocument,
+  provenance: {
+    key: (region) => `${region.clauseId}:${region.field}`,
+  },
+};
+```
+
+Unknown operation versions fail loudly. Keep a historical definition registered even after a newer version becomes the default for new writes.
+
+## Validation phases
+
+<CardGrid>
+  <Card title="Creation">
+    The root state must satisfy final validation before Adamant persists its zero-operation revision.
+  </Card>
+  <Card title="Intermediate">
+    `validateIntermediate`, when present, checks invariants that may never be suspended between composed operations.
+  </Card>
+  <Card title="Final">
+    `validate` protects the state that will become an externally visible revision and branch target.
+  </Card>
+  <Card title="Replay">
+    Historical reconstruction validates decoded and replayed state to detect semantic or storage drift.
+  </Card>
+</CardGrid>
+
+Validators can return `void`, a boolean, a list of issues, or a complete `ValidationResult`.
+
+```ts
+validate(state) {
+  return Object.values(state.clauses).flatMap((clause) =>
+    clause.text.trim() === ""
+      ? [{ code: "empty-clause", message: "Clause text is required" }]
+      : [],
+  );
+}
+```
+
+## Durable values
+
+Encoded payloads, metadata, provenance regions, projection deltas, and outbox values must be canonically durable. Supported values are tree-shaped combinations of:
+
+- plain objects and arrays;
+- strings, booleans, finite numbers, bigints, and `undefined`;
+- `Date` and `Uint8Array`; and
+- `Map` and `Set`.
+
+Custom classes, functions, symbols, cycles, and shared object references must be normalized by your codec before they cross the durable boundary.
+
+<Aside type="caution" title="Determinism is part of the data model">
+  Do not read the wall clock, generate random IDs, or call external services from an operation, codec, validator, or provenance hook. Allocate nondeterministic values first and include them in durable input.
+</Aside>
+
+## Provenance regions
+
+`Region` is an application-defined address for current attribution. It can be a stable object identity, tree path, interval, text span, graph node, or any other domain representation.
+
+```ts
+type Region = {
+  clauseId: string;
+  field: "text";
+};
+
+const provenance: ProvenanceModel<DocumentState, Region> = {
+  key: (region) => `${region.clauseId}:${region.field}`,
+};
+```
+
+Use `matches` and `project` when exact keys are insufficient—for example, ranges that split or move as an operation edits text.

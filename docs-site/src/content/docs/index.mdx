@@ -1,0 +1,70 @@
+---
+title: Overview
+description: Immutable, branchable revision history for application-defined TypeScript state.
+template: splash
+hero:
+  title: "State changes.<br><em>History doesn’t.</em>"
+  tagline: "Manage application-defined values as immutable, branchable revision histories—without making current reads expensive."
+  actions:
+    - text: Build your first model
+      link: /getting-started/quickstart/
+      icon: right-arrow
+      variant: primary
+    - text: Read the guarantees
+      link: /concepts/mental-model/
+      variant: minimal
+---
+
+import { Card, CardGrid } from '@astrojs/starlight/components';
+import RevisionGraph from '../../components/RevisionGraph.astro';
+
+<div class="adamant-kicker not-content">
+  <span>TypeScript</span>
+  <span>Event sourced</span>
+  <span>Storage agnostic</span>
+</div>
+
+<RevisionGraph />
+
+<div class="guarantee-grid not-content" aria-label="Core guarantees">
+  <div><strong>01</strong><span>Atomic transitions</span></div>
+  <div><strong>02</strong><span>Cheap current reads</span></div>
+  <div><strong>03</strong><span>Queryable provenance</span></div>
+  <div><strong>04</strong><span>Verifiable integrity</span></div>
+</div>
+
+## A durable boundary for mutable systems
+
+Adamant keeps the current branch state materialized for ordinary reads while retaining the ordered operations needed for audit, historical replay, provenance, and integrity verification. It knows nothing about documents, XML, JSON trees, or any other domain model. Your application supplies those semantics.
+
+<CardGrid>
+  <Card title="Model your domain">
+    Define the state codec, semantic operation vocabulary, validation rules, and optional provenance regions.
+  </Card>
+  <Card title="Compose atomically">
+    Run one or more operations in isolation. Observers see the base revision or the valid result—never an intermediate state.
+  </Card>
+  <Card title="Plan before writing">
+    Evaluate and validate a proposal without persistence, then commit with compare-and-swap against its base revision.
+  </Card>
+  <Card title="Explain the result">
+    Resolve current attribution, attach external sources, and trace many-to-many derivation through historical outputs.
+  </Card>
+</CardGrid>
+
+## The compact model
+
+<div class="concept-pair not-content">
+  <div>
+    <span class="label">Immutable side</span>
+    <h3>History</h3>
+    <p>Versioned semantic operations, revision topology, checkpoints, integrity hashes, and durable provenance.</p>
+  </div>
+  <div>
+    <span class="label">Materialized side</span>
+    <h3>Current state</h3>
+    <p>A branch head with encoded state and a synchronous provenance projection, ready for inexpensive reads.</p>
+  </div>
+</div>
+
+[Install Adamant](/getting-started/installation/) or go directly to the [typed quickstart](/getting-started/quickstart/).

@@ -1,0 +1,101 @@
+---
+title: Planning and concurrency
+description: Preview, validate, rebase, and compare-and-swap proposed changes.
+---
+
+import { Aside, Card, CardGrid } from '@astrojs/starlight/components';
+
+Planning evaluates a synchronous transaction callback against an isolated snapshot without writing. It is the safe path for previews, review workflows, and agent-authored changes.
+
+## Create a plan
+
+```ts
+const plan = await document.plan(
+  { actorId: "review-agent", intent: "Mark reviewed" },
+  (tx) =>
+    tx.exec(tagClause, {
+      clauseId: "payment",
+      tag: "reviewed",
+    }).value,
+);
+```
+
+A plan exposes everything needed to make a commit decision:
+
+```ts
+plan.baseRevisionId;
+plan.preview.state;
+plan.validation;
+plan.conflicts;
+plan.operations;
+```
+
+No storage writes occur until `commit()`.
+
+## Inspect, then commit
+
+```ts
+if (plan.validation.valid && plan.conflicts.length === 0) {
+  const committed = await plan.commit();
+  console.log(committed.revision.id);
+}
+```
+
+Commit performs final conflict checks and asks storage to compare the branch head with `plan.baseRevisionId`. A stale head raises `ConcurrencyConflictError`; Adamant never silently overwrites a concurrent writer.
+
+## Rebase a stale proposal
+
+```ts
+let plan = await document.plan(metadata, callback);
+
+try {
+  await plan.commit();
+} catch (error) {
+  if (error instanceof ConcurrencyConflictError) {
+    plan = await plan.rebase();
+  } else {
+    throw error;
+  }
+}
+```
+
+`rebase()` re-evaluates the original callback at the current materialized branch head. Adamant does not invent a universal transformation for stale commands. Your operation targets, preconditions, and conflicts determine whether the proposal still means the same thing.
+
+<Aside type="caution" title="Callbacks can run again">
+  Transaction callbacks must be synchronous, pure, and safe to re-execute. Do not send messages, call APIs, mutate outside state, allocate IDs, or read time inside them.
+</Aside>
+
+## Conflict categories
+
+<CardGrid>
+  <Card title="storage">
+    The branch head or another persistence precondition changed.
+  </Card>
+  <Card title="target">
+    A stable domain target no longer exists or resolves differently.
+  </Card>
+  <Card title="content">
+    The content being replaced no longer matches the proposal’s expectation.
+  </Card>
+  <Card title="structural">
+    A tree, graph, or container relationship changed incompatibly.
+  </Card>
+  <Card title="validation">
+    The proposed state does not satisfy application invariants.
+  </Card>
+  <Card title="semantic">
+    Application logic recognizes a domain-specific disagreement.
+  </Card>
+</CardGrid>
+
+## Author against history
+
+Pass a historical base revision when a proposal was deliberately authored against an older snapshot:
+
+```ts
+const plan = await document.plan(metadata, callback, {
+  baseRevisionId: reviewedRevisionId,
+});
+```
+
+The eventual commit still uses branch CAS. A historical authoring base never bypasses concurrency protection.

@@ -20,6 +20,7 @@
   "sideEffects": false,
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
+    "docs:dev": "bun run --cwd docs-site dev -- --host 0.0.0.0 --port 4173",
     "example:string-document": "bun run build && bun examples/string-document.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit",

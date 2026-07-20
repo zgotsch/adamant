@@ -1,0 +1,78 @@
+---
+title: Mental model
+description: Understand revisions, branches, materialization, checkpoints, and verification.
+---
+
+import { Card, CardGrid } from '@astrojs/starlight/components';
+import RevisionGraph from '../../../components/RevisionGraph.astro';
+
+Adamant stores one value through two complementary views: immutable semantic history for reconstruction and explanation, and a materialized branch head for inexpensive current reads.
+
+<RevisionGraph />
+
+## Core objects
+
+<CardGrid>
+  <Card title="Revision">
+    An immutable, externally addressable state boundary produced by one successful transition. A merge revision can record more than one parent.
+  </Card>
+  <Card title="Operation">
+    A deterministic, versioned state transformation with durable input, a typed output, and optional provenance effects.
+  </Card>
+  <Card title="Branch">
+    A mutable name for one revision plus its materialized state and current provenance projection.
+  </Card>
+  <Card title="Checkpoint">
+    An encoded state and provenance envelope used to accelerate historical reconstruction.
+  </Card>
+</CardGrid>
+
+## Visibility boundary
+
+A transition can contain multiple ordered operations. Their intermediate states belong to the private evaluation context. Outside observers can address only the base revision or the validated result.
+
+```text
+base revision     private evaluation                    result revision
+     S₀       ──op₁──▶ S₁ ──op₂──▶ S₂ ──op₃──▶              S₃
+   visible               not branch targets                 visible
+```
+
+This lets an application use small semantic operations even when a temporary state is incomplete. `validateIntermediate` protects invariants that may never be suspended; `validate` protects the externally visible boundary.
+
+## Materialized current state
+
+`snapshot()` without a revision reads the branch materialization directly. Adamant does not replay the full history for an ordinary current-state read.
+
+```ts
+const current = await document.snapshot();
+console.log(current.revision.id);
+console.log(current.state);
+```
+
+Historical reads reconstruct from the nearest exact checkpoint on the first-parent path:
+
+```ts
+const historical = await document.snapshot({
+  revision: "rev_01HZX…",
+});
+```
+
+## Integrity model
+
+Revision identity is opaque. Separate SHA-256 state and integrity hashes detect drift without permanently coupling IDs to one canonical format. The integrity manifest, idempotency request manifest, checkpoints, and provenance projections all carry explicit version markers.
+
+`verify()` checks:
+
+- revision topology and generations;
+- operation ordering and recorded bindings;
+- state and integrity hashes;
+- replayed results and checkpoints;
+- materialized branch consistency; and
+- provenance references.
+
+```ts
+const report = await document.verify();
+if (!report.valid) {
+  throw new Error(JSON.stringify(report.issues));
+}
+```

@@ -1,0 +1,60 @@
+---
+title: Installation
+description: Install Adamant and run its development checks.
+---
+
+import { Aside, TabItem, Tabs } from '@astrojs/starlight/components';
+
+Adamant is an ESM package for Node.js 20 or newer. This repository uses Bun for dependency management, tests, and builds.
+
+## Install the package
+
+<Tabs syncKey="package-manager">
+  <TabItem label="Bun">
+    ```sh
+    bun add adamant
+    ```
+  </TabItem>
+  <TabItem label="npm">
+    ```sh
+    npm install adamant
+    ```
+  </TabItem>
+</Tabs>
+
+When developing Adamant itself:
+
+```sh title="Terminal"
+bun install
+bun run check
+```
+
+`bun run check` type-checks the library, runs its tests, produces the ESM build, and checks the documentation project.
+
+## Package assumptions
+
+- **Runtime:** Node.js 20 or newer.
+- **Module format:** ESM.
+- **State:** supplied by your application.
+- **Persistence:** supplied through a `VersionedValueStorage<Region>` adapter.
+- **Durable formats:** explicitly versioned state, operation, checkpoint, provenance, and integrity envelopes.
+
+<Aside type="caution" title="Current scope">
+  Adamant currently ships the engine and an in-memory reference adapter. Use it for integration work, tests, and validating a domain model. Build a transactional adapter before treating it as production persistence.
+</Aside>
+
+## Documentation development
+
+The Starlight site runs independently from the library compiler:
+
+```sh title="Terminal"
+bun run docs:dev
+```
+
+Create a production documentation build with:
+
+```sh title="Terminal"
+bun run docs:build
+```
+
+Astro writes the site to `site-dist/`, leaving the library’s `dist/` directory untouched.

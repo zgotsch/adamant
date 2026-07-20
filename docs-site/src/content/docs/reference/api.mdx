@@ -1,0 +1,150 @@
+---
+title: API reference
+description: The main factories, handles, codecs, storage types, and errors.
+---
+
+import { Card, CardGrid } from '@astrojs/starlight/components';
+
+Most applications work through the engine, a value handle, operation definitions, and a storage adapter. Lower-level records remain public for adapter implementations and tooling.
+
+## Factories
+
+### `createVersionedValueEngine(options)`
+
+Create one engine from a deterministic model and storage adapter.
+
+```ts
+const engine = createVersionedValueEngine({
+  model,
+  storage,
+  checkpointInterval: 50,
+  idGenerator,
+  clock,
+});
+```
+
+Returns `VersionedValueEngine<State, Region>`.
+
+### `defineOperation(definition)`
+
+Preserve complete input and output inference for a durable operation definition.
+
+```ts
+const rename = defineOperation<State, RenameInput, RenameOutput>({
+  type: "entity.rename",
+  version: 1,
+  apply(state, input) { /* ... */ },
+});
+```
+
+## Engine
+
+### `engine.create(valueId, initialState, options?)`
+
+Validate a bootstrap state, create its zero-operation root revision and checkpoint, and return a handle.
+
+### `engine.open(valueId, options?)`
+
+Open an existing branch and return `VersionedValueHandle<State, Region>`.
+
+```ts
+const main = await engine.open("contract-42");
+const proposal = await engine.open("contract-42", {
+  branch: "proposal",
+});
+```
+
+## Value handle
+
+<CardGrid>
+  <Card title="snapshot(options?)">
+    Read the materialized head or reconstruct one historical revision.
+  </Card>
+  <Card title="transact(metadata, callback, options?)">
+    Evaluate and atomically commit one transition.
+  </Card>
+  <Card title="plan(metadata, callback, options?)">
+    Evaluate without writes and return a `PlannedTransition`.
+  </Card>
+  <Card title="merge(otherParent, metadata, callback, options?)">
+    Commit a first-parent transition with one additional DAG parent.
+  </Card>
+  <Card title="revision(id) / history()">
+    Read one revision or list all revisions ordered by generation and time.
+  </Card>
+  <Card title="operation(id) / operations(revision?)">
+    Read one stored operation or list operations for a revision or value.
+  </Card>
+  <Card title="verify()">
+    Check topology, ordering, hashes, replay, materializations, checkpoints, and provenance.
+  </Card>
+  <Card title="rebuild(options?)">
+    Replay and CAS-replace the current branch materialization at its unchanged head.
+  </Card>
+</CardGrid>
+
+The handle also exposes:
+
+- `branches.get(name)`, `branches.list()`, `branches.create(name, options)`, and `branches.update(name, options)`;
+- `provenance.resolve(region)` for current region attribution; and
+- `provenance.trace(region, options)` for a bounded origin graph.
+
+## Planned transition
+
+```ts
+plan.valueId;
+plan.branch;
+plan.baseRevisionId;
+plan.revision;
+plan.preview;
+plan.validation;
+plan.conflicts;
+plan.operations;
+plan.value;
+
+await plan.commit();
+await plan.rebase({ idempotencyKey });
+```
+
+`commit()` memoizes only an in-flight or successful attempt. If storage rejects it, the same frozen plan can be retried—important when an adapter reports an ambiguous transport failure.
+
+## Codecs and canonical data
+
+| Export | Purpose |
+| --- | --- |
+| `jsonStateCodec<State>(version?)` | Encode JSON-safe state with an explicit schema version. |
+| `structuredClonePayloadCodec<Value>()` | Default-style payload cloning behind an explicit codec. |
+| `canonicalStringify(value)` | Produce Adamant’s canonical durable representation. |
+| `hashBytes(bytes)` | Compute a SHA-256 hash of bytes. |
+| `hashCanonical(value)` | Canonically encode and hash a durable value. |
+| `revisionIntegrityHash(revision, operations)` | Hash a versioned revision integrity manifest. |
+| `transitionRequestHash(request)` | Hash caller-controlled transition semantics for idempotency. |
+
+## Core record types
+
+Storage implementations primarily use:
+
+- `StoredRevision`, `StoredOperation`, and `StoredCheckpoint`;
+- `StoredBranch` and `StoredProvenanceProjection`;
+- `CreateValueRequest` and `AppendTransitionRequest`;
+- `CreateBranchRequest` and `MoveBranchRequest`; and
+- `StoredVerificationSnapshot`.
+
+## Errors
+
+All domain errors extend `AdamantError` and carry a stable `code` plus optional details.
+
+| Error | Meaning |
+| --- | --- |
+| `ValueNotFoundError` | The requested value does not exist. |
+| `BranchNotFoundError` | The requested branch does not exist for the value. |
+| `RevisionNotFoundError` | The requested revision is unavailable. |
+| `UnknownOperationVersionError` | Replay cannot find a registered operation definition. |
+| `UnknownStateVersionError` | The state codec cannot read the stored schema version. |
+| `DurableEncodingError` | Data cannot cross the canonical persistence boundary. |
+| `OutputReferenceError` | An output binding is invalid, out of order, or out of scope. |
+| `ValidationError` | Final or intermediate invariants failed. |
+| `PlanConflictError` | A plan contains unresolved model conflicts. |
+| `ConcurrencyConflictError` | Branch compare-and-swap failed. |
+| `IdempotencyConflictError` | A key was reused with different transition content. |
+| `IntegrityError` | Stored history, replay, or materialization failed verification. |

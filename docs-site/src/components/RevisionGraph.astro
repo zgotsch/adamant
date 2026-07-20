@@ -1,0 +1,213 @@
+---
+interface Props {
+  interactive?: boolean;
+}
+
+const { interactive = false } = Astro.props;
+---
+
+<div class:list={['revision-lab', 'not-content', { interactive }]} data-revision-lab={interactive ? '' : undefined} data-stage="3">
+  {interactive && (
+    <div class="lab-controls" role="group" aria-label="Revision graph steps">
+      <button type="button" data-stage-button="0"><span>01</span>Create</button>
+      <button type="button" data-stage-button="1"><span>02</span>Transact</button>
+      <button type="button" data-stage-button="2"><span>03</span>Branch</button>
+      <button type="button" class="active" data-stage-button="3"><span>04</span>Advance</button>
+    </div>
+  )}
+
+  <div class="lab-body">
+    <div class="graph" aria-label="A revision graph with main and proposal branches">
+      <div class="graph-meta">contract-42 / revision graph</div>
+      <svg viewBox="0 0 700 230" preserveAspectRatio="none" aria-hidden="true">
+        <path class="main-line" d="M62 150H640" />
+        <path class="proposal-line" d="M252 150C310 150 310 67 380 67H604" />
+      </svg>
+      <div class="node r0"><span>R0</span><small>root</small></div>
+      <div class="node r1"><span>R1</span><small>insert</small></div>
+      <div class="node r2"><span>R2</span><small>tag</small></div>
+      <div class="node r3"><span>R3</span><small>main</small></div>
+      <div class="node p1"><span>P1</span><small>proposal</small></div>
+      <div class="branch-label main-label">main</div>
+      <div class="branch-label proposal-label">proposal</div>
+    </div>
+
+    <div class="result">
+      <div class="result-heading"><span>Result</span><strong data-stage-status>heads diverged</strong></div>
+      <pre><code data-stage-code><span class="comment">// main → R3, proposal → P1</span>
+const report = await document.verify();
+console.log(report.valid); <span class="comment">// true</span></code></pre>
+    </div>
+  </div>
+</div>
+
+{interactive && (
+  <script>
+    const stages = [
+      {
+        status: 'created',
+        code: 'await engine.create("contract-42", {\n  clauses: {}\n});',
+      },
+      {
+        status: 'revision R1',
+        code: 'await document.transact(meta, (tx) => {\n  tx.exec(insertClause, clause);\n});',
+      },
+      {
+        status: 'proposal at R1',
+        code: 'await document.branches.create(\n  "proposal",\n  { from: "R1" }\n);',
+      },
+      {
+        status: 'heads diverged',
+        code: '// main → R3, proposal → P1\nconst report = await document.verify();\nconsole.log(report.valid); // true',
+      },
+    ];
+
+    for (const lab of document.querySelectorAll<HTMLElement>('[data-revision-lab]')) {
+      for (const button of lab.querySelectorAll<HTMLButtonElement>('[data-stage-button]')) {
+        button.addEventListener('click', () => {
+          const stage = Number(button.dataset.stageButton);
+          const next = stages[stage];
+          if (!next) return;
+
+          lab.dataset.stage = String(stage);
+          for (const sibling of lab.querySelectorAll('[data-stage-button]')) {
+            sibling.classList.toggle('active', sibling === button);
+          }
+          const status = lab.querySelector<HTMLElement>('[data-stage-status]');
+          const code = lab.querySelector<HTMLElement>('[data-stage-code]');
+          if (status) status.textContent = next.status;
+          if (code) code.textContent = next.code;
+        });
+      }
+    }
+  </script>
+)}
+
+<style>
+  .revision-lab {
+    margin-block: 2.5rem;
+    border: 1px solid var(--sl-color-gray-4);
+    background: var(--sl-color-bg);
+    box-shadow: 6px 6px 0 color-mix(in srgb, var(--sl-color-gray-5) 55%, transparent);
+  }
+
+  .lab-controls {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    border-bottom: 1px solid var(--sl-color-gray-4);
+  }
+
+  .lab-controls button {
+    min-height: 3rem;
+    border: 0;
+    border-right: 1px solid var(--sl-color-gray-5);
+    background: transparent;
+    color: var(--sl-color-gray-2);
+    font: 500 0.72rem var(--sl-font);
+    cursor: pointer;
+  }
+
+  .lab-controls button:last-child { border-right: 0; }
+  .lab-controls button:hover { color: var(--sl-color-white); }
+  .lab-controls button.active { background: var(--sl-color-white); color: var(--sl-color-black); }
+  .lab-controls button span { margin-right: 0.55rem; color: var(--sl-color-accent); font-family: var(--sl-font-mono); font-size: 0.58rem; }
+
+  .lab-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1.75fr) minmax(12rem, 0.65fr);
+    min-height: 19rem;
+  }
+
+  .graph {
+    position: relative;
+    min-width: 0;
+    overflow: hidden;
+    border-right: 1px solid var(--sl-color-gray-5);
+    background-image:
+      linear-gradient(color-mix(in srgb, var(--sl-color-gray-4) 28%, transparent) 1px, transparent 1px),
+      linear-gradient(90deg, color-mix(in srgb, var(--sl-color-gray-4) 28%, transparent) 1px, transparent 1px);
+    background-size: 28px 28px;
+  }
+
+  .graph-meta {
+    position: absolute;
+    top: 1rem;
+    left: 1rem;
+    color: var(--sl-color-gray-3);
+    font: 0.55rem var(--sl-font-mono);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  .graph svg { position: absolute; inset: 1.5rem; width: calc(100% - 3rem); height: calc(100% - 3rem); overflow: visible; }
+  .graph path { fill: none; stroke-width: 1.5; vector-effect: non-scaling-stroke; transition: opacity 180ms ease; }
+  .main-line { stroke: var(--sl-color-white); }
+  .proposal-line { stroke: var(--sl-color-accent); stroke-dasharray: 5 4; }
+
+  .node {
+    position: absolute;
+    z-index: 2;
+    width: 3rem;
+    height: 3rem;
+    display: grid;
+    place-items: center;
+    transform: translate(-50%, -50%);
+    border: 1px solid var(--sl-color-white);
+    border-radius: 50%;
+    background: var(--sl-color-bg);
+    color: var(--sl-color-white);
+    font: 0.67rem var(--sl-font-mono);
+    transition: opacity 180ms ease, transform 180ms ease, background 180ms ease;
+  }
+
+  .node small { position: absolute; top: 3.4rem; color: var(--sl-color-gray-3); font: 0.58rem var(--sl-font); }
+  .r0 { top: 65%; left: 10%; }
+  .r1 { top: 65%; left: 34%; }
+  .r2 { top: 65%; left: 61%; }
+  .r3 { top: 65%; left: 88%; background: var(--sl-color-white); color: var(--sl-color-black); }
+  .p1 { top: 30%; left: 82%; border-color: var(--sl-color-accent); color: var(--sl-color-accent); }
+
+  .branch-label {
+    position: absolute;
+    padding: 0.16rem 0.4rem;
+    border: 1px solid currentColor;
+    background: var(--sl-color-bg);
+    font: 0.5rem var(--sl-font-mono);
+    text-transform: uppercase;
+  }
+
+  .main-label { right: 5%; bottom: 12%; }
+  .proposal-label { top: 11%; right: 5%; color: var(--sl-color-accent); }
+
+  .result { background: #12211c; color: #f0ede4; }
+  .result-heading { display: flex; justify-content: space-between; padding: 0.8rem 0.9rem; border-bottom: 1px solid #34423d; color: #7f9189; font: 0.55rem var(--sl-font-mono); letter-spacing: 0.08em; text-transform: uppercase; }
+  .result-heading strong { color: #d8ff65; font-weight: 600; }
+  .result pre { margin: 0; padding: 1.25rem; overflow: auto; background: transparent; color: inherit; font: 0.67rem/1.75 var(--sl-font-mono); white-space: pre-wrap; }
+  .comment { color: #73857d; }
+
+  [data-stage='0'] .node:not(.r0),
+  [data-stage='1'] .node:not(.r0):not(.r1),
+  [data-stage='2'] .node:not(.r0):not(.r1):not(.p1) { opacity: 0.12; transform: translate(-50%, -50%) scale(0.72); }
+  [data-stage='0'] .proposal-line,
+  [data-stage='1'] .proposal-line { opacity: 0.12; }
+  [data-stage='0'] .branch-label,
+  [data-stage='1'] .branch-label { opacity: 0; }
+  [data-stage='1'] .r1,
+  [data-stage='2'] .p1 { background: var(--sl-color-white); color: var(--sl-color-black); }
+
+  @media (max-width: 50rem) {
+    .lab-body { grid-template-columns: 1fr; }
+    .graph { min-height: 17rem; border-right: 0; border-bottom: 1px solid var(--sl-color-gray-5); }
+    .result { min-height: 10rem; }
+  }
+
+  @media (max-width: 30rem) {
+    .lab-controls button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.1rem; font-size: 0.63rem; }
+    .lab-controls button span { margin: 0; }
+    .revision-lab { margin-inline: -0.5rem; box-shadow: 3px 3px 0 color-mix(in srgb, var(--sl-color-gray-5) 55%, transparent); }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .node, .graph path { transition: none; }
+  }
+</style>

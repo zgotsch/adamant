@@ -1,0 +1,118 @@
+---
+title: Operations
+description: Define deterministic semantic changes with typed outputs.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Operations describe what happened in the language of your domain. Each definition has a stable type, a positive schema version, and a deterministic `apply` function.
+
+## Define an operation
+
+```ts title="operations.ts"
+const insertClause = defineOperation<
+  DocumentState,
+  { id: string; text: string },
+  { clauseId: string; inserted: string },
+  Region
+>({
+  type: "document.insert-clause",
+  version: 1,
+  apply(state, input) {
+    if (state.clauses[input.id] !== undefined) {
+      throw new Error(`Clause ${input.id} already exists`);
+    }
+
+    return {
+      state: {
+        ...state,
+        clauses: {
+          ...state.clauses,
+          [input.id]: { text: input.text, tags: [] },
+        },
+      },
+      output: {
+        clauseId: input.id,
+        inserted: input.text,
+      },
+      provenance: [
+        {
+          kind: "set",
+          region: { clauseId: input.id, field: "text" },
+          outputPath: ["inserted"],
+        },
+      ],
+    };
+  },
+});
+```
+
+`defineOperation()` preserves full `State`, `Input`, `Output`, and `Region` inference. The returned definition can be registered in the model and passed directly to `tx.exec()`.
+
+## Apply contract
+
+```ts
+interface OperationApplication<State, Output, Region> {
+  readonly state: State;
+  readonly output: Output;
+  readonly provenance?: readonly ProvenanceEffect<Region>[];
+  readonly derivations?: readonly DerivationEffect[];
+  readonly conflicts?: readonly TransitionConflict[];
+}
+```
+
+The operation can report more than a new state:
+
+- **output** gives later operations and application code a typed result;
+- **provenance** sets, removes, or clears current region attribution;
+- **derivations** link new output paths to earlier outputs; and
+- **conflicts** report model-specific reasons a proposal should not commit.
+
+## Use semantic types
+
+Prefer types that reveal intent and remain greppable:
+
+```ts
+// Good: durable domain meaning.
+type: "document.insert-clause"
+type: "document.rewrite-clause"
+type: "document.mark-reviewed"
+
+// Avoid: representation-level mechanics without domain meaning.
+type: "tree.set-path"
+```
+
+Semantic operations make audit trails useful and give application code a place to enforce target and content preconditions.
+
+## Version behavior, not just payloads
+
+If a change to `apply` would produce a different state or output for the same historical input, register a new operation version.
+
+```ts
+const rewriteClauseV2 = defineOperation({
+  type: "document.rewrite-clause",
+  version: 2,
+  // New durable semantics.
+  apply(state, input) { /* ... */ },
+});
+```
+
+Keep `rewriteClauseV1` registered while any stored value can still contain it.
+
+## Custom payload codecs
+
+Inputs and outputs use structured cloning by default. Supply a codec when the domain payload needs a different durable representation:
+
+```ts
+const operation = defineOperation({
+  type: "schedule.shift-window",
+  version: 1,
+  inputCodec: myWindowCodec,
+  outputCodec: myWindowCodec,
+  apply(state, input) { /* ... */ },
+});
+```
+
+<Aside type="danger" title="Do not mutate the model boundary">
+  Treat operation definitions, codecs, validators, provenance hooks, input, and state as immutable. A definition is durable runtime configuration for the entire lifetime of its engine.
+</Aside>

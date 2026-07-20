@@ -1,0 +1,125 @@
+---
+title: Storage contract
+description: Implement Adamant's atomic persistence boundary.
+---
+
+import { Aside, Card, CardGrid } from '@astrojs/starlight/components';
+
+Production backends implement `VersionedValueStorage<Region>`. The method surface is intentionally narrow; the important contract is the consistency behavior behind it.
+
+## Interface
+
+```ts
+interface VersionedValueStorage<Region> {
+  createValue(request: CreateValueRequest<Region>): Promise<void>;
+  hasValue(valueId: ValueId): Promise<boolean>;
+
+  loadBranch(
+    valueId: ValueId,
+    branch: BranchName,
+  ): Promise<StoredBranch<Region> | null>;
+  listBranches(valueId: ValueId): Promise<readonly StoredBranch<Region>[]>;
+
+  loadRevision(
+    valueId: ValueId,
+    revisionId: RevisionId,
+  ): Promise<StoredRevision | null>;
+  listRevisions(valueId: ValueId): Promise<readonly StoredRevision[]>;
+
+  loadOperations(
+    valueId: ValueId,
+    revisionId: RevisionId,
+  ): Promise<readonly StoredOperation<Region>[]>;
+  loadOperation(
+    valueId: ValueId,
+    operationId: OperationId,
+  ): Promise<StoredOperation<Region> | null>;
+  listOperations(valueId: ValueId): Promise<readonly StoredOperation<Region>[]>;
+
+  loadCheckpoint(
+    valueId: ValueId,
+    revisionId: RevisionId,
+  ): Promise<StoredCheckpoint<Region> | null>;
+  listCheckpoints(valueId: ValueId): Promise<readonly StoredCheckpoint<Region>[]>;
+
+  loadVerificationSnapshot(
+    valueId: ValueId,
+  ): Promise<StoredVerificationSnapshot<Region>>;
+
+  queryProvenance?(
+    valueId: ValueId,
+    branch: BranchName,
+    query: ProvenanceQuery<Region>,
+  ): Promise<StoredProvenanceProjection<Region> | null>;
+
+  appendTransition(
+    request: AppendTransitionRequest<Region>,
+  ): Promise<AppendTransitionResult>;
+  createBranch(request: CreateBranchRequest<Region>): Promise<void>;
+  moveBranch(request: MoveBranchRequest<Region>): Promise<void>;
+}
+```
+
+## Required guarantees
+
+<CardGrid>
+  <Card title="Atomic append">
+    Revision, operations, branch materialization, provenance, checkpoint, projection deltas, outbox events, and idempotency record commit together or not at all.
+  </Card>
+  <Card title="Compare-and-swap">
+    `appendTransition` and `moveBranch` reject a branch whose head differs from `expectedRevisionId`.
+  </Card>
+  <Card title="Ambiguous retry safety">
+    Check idempotency before branch CAS. A matching key and request hash returns the original revision even after later branch movement.
+  </Card>
+  <Card title="Immutable ordering">
+    Revisions and operations cannot be updated, IDs are unique, and each revision’s operation sequences are contiguous from zero.
+  </Card>
+  <Card title="Consistent materialization">
+    Encoded state, state hash, provenance revision, and branch head must identify the same immutable revision.
+  </Card>
+  <Card title="Consistent verification">
+    `loadVerificationSnapshot` must read all verifier inputs from one transactionally consistent view.
+  </Card>
+</CardGrid>
+
+## Append ordering
+
+An adapter should process `appendTransition()` in this order:
+
+1. begin one storage transaction;
+2. look up the idempotency key;
+3. return the recorded revision if key and request hash match;
+4. reject the key if its request hash differs;
+5. compare `expectedRevisionId` with the branch head;
+6. validate immutable IDs and operation ordering;
+7. write every transition record and projection;
+8. update the materialized branch head; and
+9. commit the storage transaction.
+
+Checking CAS before idempotency breaks ambiguous retries after another writer advances the branch.
+
+## Checkpoint lookup
+
+`loadCheckpoint(valueId, revisionId)` is an **exact** lookup. Adamant owns the first-parent walk and asks the adapter about each revision until it finds the nearest checkpoint.
+
+Adapters must return checkpoint and provenance envelopes in supported format version `1`. A backend can migrate an older physical representation on read or discard rebuildable envelopes and regenerate them.
+
+## Rebuild replacement
+
+`moveBranch()` must replace the supplied state and provenance after a successful CAS even when the expected and resulting head IDs are identical. `rebuild()` relies on this behavior to repair a materialization in place.
+
+## Indexed provenance
+
+`queryProvenance()` is optional but recommended for production adapters. It must:
+
+- query the supplied branch and revision;
+- return a superset of entries matching the model’s `matches` rule;
+- identify the same revision requested by the caller; and
+- return `null` when that revision is unavailable.
+
+Adamant falls back to scanning the already loaded branch projection. It does not replay history for ordinary current-provenance lookup.
+
+<Aside type="note" title="Executable reference">
+  `InMemoryStorage` clones values at every public boundary and validates requests before replacing its maps. Use it to understand the contract and test a model, not as durable or shared persistence.
+</Aside>

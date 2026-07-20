@@ -1,0 +1,110 @@
+---
+title: Transactions
+description: Compose ordered operations into one validated, atomic revision.
+---
+
+import { Aside, Card, CardGrid } from '@astrojs/starlight/components';
+
+A transaction composes one or more operations against an isolated copy of a branch snapshot. Its guarantees apply at the transition boundary: either every durable record commits, or none do.
+
+## Compose typed outputs
+
+An operation result exposes both its runtime value and durable `OutputRef<T>` paths:
+
+```ts
+const committed = await document.transact(
+  { actorId: "alice", intent: "Add payment clause" },
+  (tx) => {
+    const clause = tx.exec(insertClause, {
+      id: "payment",
+      text: "Payment is due in 30 days.",
+    });
+
+    tx.exec(tagClause, {
+      clauseId: clause.output("clauseId"),
+      tag: "needs-review",
+    });
+
+    return clause.value.clauseId;
+  },
+  { idempotencyKey: "contract-42:add-payment:v1" },
+);
+```
+
+`clause.value.clauseId` is available while evaluating the callback. `clause.output("clauseId")` records a durable input binding that replay resolves from the earlier stored output.
+
+References can only target outputs produced earlier in the same transition. This makes impossible orderings fail before persistence.
+
+## Attach sources and derivation
+
+Operation metadata attributes the change. Source and derivation attachments explain the origin of resulting content.
+
+```ts
+tx.attachSource(clause.output("inserted"), {
+  source: {
+    type: "crm-field",
+    id: "payment-terms",
+  },
+  relationship: "authoritative-input",
+});
+
+tx.derive(rewritten.output("text"), {
+  inputs: [original.output("text")],
+  relationship: "rewrite",
+});
+```
+
+These are intentionally separate concepts. The actor who made a change is not necessarily the source of the content it introduced.
+
+## Builder capabilities
+
+<CardGrid>
+  <Card title="exec">
+    Apply a registered operation with durable input and optional operation-level metadata.
+  </Card>
+  <Card title="setProvenance">
+    Apply explicit projection changes when operation-returned effects are not the right boundary.
+  </Card>
+  <Card title="emit">
+    Add an outbox event that the storage adapter commits with the transition.
+  </Card>
+  <Card title="addProjectionDelta">
+    Persist a domain-specific synchronous projection delta alongside the state change.
+  </Card>
+  <Card title="addConflict">
+    Report target, content, structural, validation, or semantic conflicts from model logic.
+  </Card>
+  <Card title="attachSource / derive">
+    Add external grounding or internal output relationships without confusing them with attribution.
+  </Card>
+</CardGrid>
+
+## Atomic persistence
+
+A successful commit asks storage to persist these values in one transaction:
+
+1. the immutable resulting revision;
+2. every ordered operation and its bindings;
+3. the complete materialized branch state;
+4. the current provenance projection;
+5. an optional checkpoint;
+6. projection deltas and outbox events; and
+7. the idempotency record.
+
+The branch advances with compare-and-swap against the transition’s base revision.
+
+## Idempotent retries
+
+If a caller cannot tell whether a commit completed, retry with the same idempotency key and content:
+
+```ts
+await document.transact(metadata, callback, {
+  idempotencyKey: "contract-42:add-payment:v1",
+});
+```
+
+Storage checks the idempotency record before branch CAS. The same key and request hash returns the original revision even if the branch has since advanced. Reusing the key with different content raises `IdempotencyConflictError`.
+
+<Aside type="note" title="Intermediate versus final validity">
+  `validateIntermediate` can reject a dangerous private state after each operation. Final `validate` runs before anything persists and protects the revision boundary.
+</Aside>

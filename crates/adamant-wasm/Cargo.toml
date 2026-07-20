@@ -1,0 +1,27 @@
+[package]
+name = "adamant-wasm"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Automerge provenance traversal for Adamant"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+wasm = [
+  "automerge/wasm",
+  "dep:serde-wasm-bindgen",
+  "dep:wasm-bindgen",
+]
+
+[dependencies]
+automerge = { version = "=0.10.0", features = ["utf16-indexing"] }
+serde = { version = "1.0", features = ["derive"] }
+serde-wasm-bindgen = { version = "0.6", optional = true }
+thiserror = "2.0"
+wasm-bindgen = { version = "0.2", optional = true }
+
+[dev-dependencies]
+serde_json = "1.0"

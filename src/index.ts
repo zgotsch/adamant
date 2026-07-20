@@ -1,0 +1,24 @@
+export {
+  AdamantDocument,
+  AdamantRepository,
+  createAdamant,
+} from "./repository.js";
+export type {
+  AdamantOptions,
+  CreateOptions,
+  DiffOptions,
+  ExportChangesOptions,
+  ReadOptions,
+} from "./repository.js";
+
+export { InMemoryStorage } from "./in_memory_storage.js";
+export type { BlameAllOptions } from "./blame.js";
+export type {
+  AdamantStorage,
+  StoredChangeMetadata,
+  StoredDocument,
+  StorageWrite,
+} from "./storage.js";
+
+export * from "./errors.js";
+export * from "./types.js";

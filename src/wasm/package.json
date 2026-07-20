@@ -1,0 +1,13 @@
+{
+  "name": "adamant-wasm",
+  "description": "Automerge provenance traversal for Adamant",
+  "version": "0.1.0",
+  "license": "MIT",
+  "files": [
+    "adamant_wasm_bg.wasm",
+    "adamant_wasm.js",
+    "adamant_wasm.d.ts"
+  ],
+  "main": "adamant_wasm.js",
+  "types": "adamant_wasm.d.ts"
+}

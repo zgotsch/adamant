@@ -1,0 +1,48 @@
+{
+  "name": "adamant",
+  "version": "0.1.0",
+  "description": "Automerge-backed version control for application data",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "docs/design.md",
+    "examples",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "bun run build:wasm && bun run build:js",
+    "build:js": "tsc -p tsconfig.build.json && bun scripts/copy-wasm.ts",
+    "build:wasm": "bun scripts/build-wasm.ts",
+    "test": "bun test",
+    "test:rust": "cargo test --manifest-path crates/adamant-wasm/Cargo.toml --all-features",
+    "format:rust": "cargo fmt --manifest-path crates/adamant-wasm/Cargo.toml -- --check",
+    "lint:rust": "cargo clippy --manifest-path crates/adamant-wasm/Cargo.toml --all-targets --all-features -- -D warnings",
+    "example:basic": "bun run build:js && bun examples/basic.ts",
+    "example:string-document": "bun run build:js && bun examples/string-document.ts",
+    "typecheck": "tsc --noEmit",
+    "check": "bun run build:wasm && bun run typecheck && bun test && bun run test:rust && bun run format:rust && bun run lint:rust && bun run build:js",
+    "prepack": "bun run check"
+  },
+  "dependencies": {
+    "@automerge/automerge": "3.3.2"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.3.0",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT"
+}

@@ -1,0 +1,38 @@
+# Examples
+
+## Basic
+
+Run the smallest end-to-end example from the repository root:
+
+```sh
+bun run example:basic
+```
+
+[`basic.ts`](./basic.ts) creates a document, changes its text with attached
+metadata, reads the current snapshot, and computes `blameAll`.
+
+## String document
+
+Run the example from the repository root:
+
+```sh
+bun run example:string-document
+```
+
+[`string-document.ts`](./string-document.ts) follows the same payment-terms
+story as the `roll_our_own` example, using the narrower Automerge-backed API. It
+demonstrates:
+
+- atomic insert and delete operations with half-open UTF-16 offsets;
+- arbitrary typed source and derivation metadata on each change;
+- a `30` to `45` revision and its structural diff;
+- historical reads using immutable heads;
+- a proposal created from an earlier version using `changeAt`;
+- proposal-only and automatically merged views; and
+- `blameAll` spans joined to their complete change information.
+
+The old engine's planning, named branch references, verification hooks,
+checkpoints, and provenance graph were separate domain services. This example
+keeps those concerns out of the library and shows their Automerge primitives:
+immutable preview values, heads, `changeAt`, storage validation, and visible
+creator provenance.

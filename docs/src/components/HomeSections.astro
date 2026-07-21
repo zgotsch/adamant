@@ -1,0 +1,116 @@
+---
+const apiExample = `type Meta = { actor: string; reason: string };
+
+const repo = createAdamant<Meta>({ storage });
+const note = await repo.create("note-1", initial, {
+  actor: "system",
+  reason: "Create note",
+});
+
+await note.change(
+  { actor: "alice", reason: "Clarify the promise" },
+  (draft) => Automerge.splice(draft, ["body"], 26, 0, addition),
+);
+
+const provenance = await note.blameAll();`;
+---
+
+<div class="ad-home">
+  <ul class="ad-capability-rail" aria-label="Adamant capabilities">
+    <li>Immutable history</li>
+    <li>Atomic CAS</li>
+    <li>Typed metadata</li>
+    <li>Rust/WASM blame</li>
+  </ul>
+
+  <section class="ad-section ad-api" aria-labelledby="small-api">
+    <div class="ad-section__intro">
+      <p class="ad-label">01 / DEEP MODULE</p>
+      <h2 id="small-api">The API is small on purpose.</h2>
+      <p>
+        Automerge owns history, branches, merges, diffs, and serialization.
+        Adamant adds the application boundary: metadata, atomic persistence,
+        historical mutation, and visible provenance.
+      </p>
+    </div>
+    <div class="ad-api__workbench">
+      <pre aria-label="Adamant API example"><code>{apiExample}</code></pre>
+      <ol class="ad-callouts">
+        <li><span>01</span><p><strong>Bring storage.</strong> Adamant stays database-agnostic.</p></li>
+        <li><span>02</span><p><strong>Type metadata.</strong> Every commit carries your context.</p></li>
+        <li><span>03</span><p><strong>Mutate once.</strong> Commit or no-op—never an orphan record.</p></li>
+        <li><span>04</span><p><strong>Blame everything.</strong> Join visible values to their changes.</p></li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="ad-section ad-provenance" aria-labelledby="visible-history">
+    <div class="ad-section__intro">
+      <p class="ad-label">02 / VISIBLE PROVENANCE</p>
+      <h2 id="visible-history">History you can point at.</h2>
+      <p>
+        <code>blameAll()</code> traverses the document once in Rust/WASM, then
+        joins every visible span to typed application metadata in one batch.
+      </p>
+    </div>
+    <div class="ad-provenance__instrument" role="group" aria-label="A sentence attributed to two changes">
+      <p class="ad-provenance__path">document.body / current heads</p>
+      <p class="ad-provenance__sentence">
+        <span class="ad-span ad-span--system">Versioned application data</span><span class="ad-span ad-span--user"> with exact visible provenance</span>
+      </p>
+      <div class="ad-provenance__legend">
+        <p><span class="ad-swatch ad-swatch--system"></span><strong>0—26</strong> SYSTEM / create note</p>
+        <p><span class="ad-swatch ad-swatch--user"></span><strong>26—56</strong> ALICE / clarify promise</p>
+      </div>
+      <div class="ad-performance-line">
+        <span>ONE DOCUMENT LOAD</span>
+        <span>ONE WASM TRAVERSAL</span>
+        <span>ONE METADATA BATCH</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="ad-section ad-boundary" aria-labelledby="strong-boundary">
+    <div class="ad-section__intro">
+      <p class="ad-label">03 / STRONG BOUNDARY</p>
+      <h2 id="strong-boundary">Strong core.<br />Open stack.</h2>
+      <p>
+        Adamant holds the history invariants. Storage configuration, your
+        metadata schema, and product policy remain yours.
+      </p>
+    </div>
+    <div class="ad-boundary__columns">
+      <div>
+        <h3>Adamant owns</h3>
+        <ul>
+          <li>Automerge document lifecycle</li>
+          <li>Change-to-metadata association</li>
+          <li>Historical branches and merge</li>
+          <li>Visible provenance</li>
+          <li>Atomic storage contract</li>
+        </ul>
+      </div>
+      <div>
+        <h3>You own</h3>
+        <ul>
+          <li>Configurable storage—Postgres, Redis, or anything else</li>
+          <li>Your metadata model</li>
+          <li>Product conflict policy</li>
+          <li>HTTP APIs and caching</li>
+          <li>Application schema</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section class="ad-install" aria-labelledby="build-with-history">
+    <div>
+      <p class="ad-label">PACKAGE / NPM</p>
+      <h2 id="build-with-history">Give live data a history.</h2>
+    </div>
+    <code><span aria-hidden="true">$</span> bun add adamant</code>
+    <a href="/getting-started/">Build with history <span aria-hidden="true">→</span></a>
+  </section>
+
+  <p class="ad-signoff">BUILT ON AUTOMERGE <span>//</span> BLAME IN RUST <span>//</span> EXPOSED TO JAVASCRIPT</p>
+</div>

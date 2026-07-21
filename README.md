@@ -23,12 +23,13 @@ This is a technical spike with a real API and focused correctness tests. It is
 currently Node.js 20+ only. The shipped in-memory adapter is a reference
 implementation for tests and integration work, not durable storage.
 
-## Local installation
+## Installation
 
 ```sh
-bun add ../adamant
-# or add `"adamant": "workspace:*"` in a Bun/npm workspace
+bun add adamant
 ```
+
+In a monorepo, add `"adamant": "workspace:*"` to your package manifest.
 
 ## Quick start
 
@@ -207,6 +208,17 @@ bun install
 bun run build:wasm
 bun run check
 ```
+
+The Starlight documentation site is isolated under `docs/` and has its own
+source tree and build output. Run it locally with:
+
+```sh
+bun run docs:dev
+```
+
+Typecheck and build the static site with `bun run docs:build`. The generated
+site is written to `docs/dist/`; Adamant's package build continues to use the
+root `src/` and `dist/` directories.
 
 `wasm-pack` and the Rust `wasm32-unknown-unknown` target are required for the
 WASM build. `check` regenerates the checked-in bindings before testing and

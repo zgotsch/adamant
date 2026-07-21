@@ -1,0 +1,116 @@
+---
+title: Visible provenance
+description: Attribute visible map, list, conflict, and text content with blameAll.
+sidebar:
+  order: 3
+---
+
+`blameAll()` attributes the content visible at one version of a document. The Rust/WASM implementation traverses the serialized Automerge document once; Adamant then batch-loads application metadata for every referenced change.
+
+```ts
+const blame = await document.blameAll();
+```
+
+## Result shape
+
+The result has four parts:
+
+| Field | Meaning |
+| --- | --- |
+| `heads` | The exact version that was inspected |
+| `indexUnit` | Always `"utf16"` |
+| `values` | Visible map properties and list elements, including direct conflicts |
+| `textSpans` | Run-compressed ranges of visible text grouped by creating change |
+| `changes` | A dictionary from referenced hash to decoded change info and metadata |
+
+Addresses include stable Automerge object or element IDs and a convenient current path. Paths are useful for display; IDs remain meaningful when list indexes move.
+
+## Attribute text
+
+```ts
+const snapshot = await document.read();
+const blame = await document.blameAll({ heads: snapshot.heads });
+
+for (const span of blame.textSpans) {
+  if (span.path[0] !== "body") continue;
+
+  const visibleText = snapshot.value.body.slice(
+    span.start,
+    span.start + span.length,
+  );
+  const change = blame.changes[span.changeHash];
+
+  if (change?.status === "present") {
+    console.log({
+      visibleText,
+      range: [span.start, span.start + span.length],
+      actor: change.info.metadata.actor,
+      reason: change.info.metadata.reason,
+    });
+  }
+}
+```
+
+Adjacent characters created by the same change are coalesced into one span. All offsets and lengths use UTF-16 code units, so JavaScript `slice()` addresses the same ranges.
+
+## Attribute values and conflicts
+
+```ts
+for (const value of blame.values) {
+  console.log(value.address.path, value.visible.changeHash);
+
+  for (const conflict of value.conflicts) {
+    console.log("competing writer", conflict.changeHash);
+  }
+}
+```
+
+`address.kind` is either `"map"` or `"list"`. The visible and conflicting attributions also identify the value kind: `scalar`, `map`, `list`, or `text`.
+
+## Inspect a historical version
+
+Provenance can be projected at any valid head set:
+
+```ts
+const oldSnapshot = await document.read({ heads: approvedHeads });
+const oldBlame = await document.blameAll({ heads: approvedHeads });
+```
+
+Use the same heads for both calls so paths and text spans describe the value you display.
+
+## Handle missing metadata
+
+The `changes` dictionary makes absence explicit:
+
+```ts
+const change = blame.changes[span.changeHash];
+
+if (change?.status === "missing") {
+  reportIncompleteAuditRecord(change.hash);
+} else if (change?.status === "present") {
+  renderActor(change.info.metadata);
+}
+```
+
+Adamant never invents attribution metadata. A change present in Automerge history without a sidecar record is returned with `status: "missing"`.
+
+## Semantics and limits
+
+Blame is **creator provenance for currently visible content**:
+
+- deleted text is absent;
+- inserted replacement text belongs to the inserting change;
+- untouched text retains its original creator when edited with text operations; and
+- a formatting-only mark does not become the creator of existing characters.
+
+The current implementation deliberately does not report:
+
+- deleted or tombstoned content;
+- every contributing increment to a counter;
+- mark-change provenance;
+- recursive contents of losing conflicted object subtrees; or
+- complete provenance for Automerge rich-text block objects.
+
+:::note[Why the boundary is strict]
+Those questions have different attribution semantics. Adamant leaves them explicit rather than forcing every value into a misleading single-author model.
+:::

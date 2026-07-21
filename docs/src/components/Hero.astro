@@ -1,0 +1,65 @@
+---
+const { data } = Astro.locals.starlightRoute.entry;
+const title = data.hero?.title ?? data.title;
+const tagline = data.hero?.tagline ?? data.description;
+---
+
+<section class="ad-hero" aria-labelledby="_top">
+  <div class="ad-hero__copy">
+    <div class="ad-brand-lockup" role="img" aria-label="Adamant">
+      <svg viewBox="0 0 48 48" aria-hidden="true">
+        <path
+          fill="currentColor"
+          fill-rule="evenodd"
+          d="M5 42 20 6h8l15 36h-9l-3-8H17l-3 8H5Zm15-16h8l-4-11-4 11Z"
+        />
+        <path class="ad-brand-lockup__datum" d="M14 27h20v4H14z" />
+      </svg>
+      <span>ADAMANT</span>
+    </div>
+    <p class="ad-kicker">
+      <span aria-hidden="true">//</span>
+      VERSIONED DATA CORE
+    </p>
+    <h1 id="_top" data-page-title set:html={title} />
+    {tagline && <p class="ad-hero__tagline" set:html={tagline} />}
+    <div class="ad-hero__actions">
+      <a class="ad-button ad-button--primary" href="/getting-started/">
+        Get started
+        <span aria-hidden="true">→</span>
+      </a>
+      <a class="ad-button ad-button--quiet" href="/concepts/">
+        Read the model
+        <span aria-hidden="true">→</span>
+      </a>
+    </div>
+    <p class="ad-status"><span></span> Experimental · Node.js 20+</p>
+  </div>
+
+  <aside class="ad-blame" aria-label="Example of visible text provenance">
+    <div class="ad-blame__header">
+      <span>BLAME_ALL / CURRENT</span>
+      <span>02 SPANS</span>
+    </div>
+    <div class="ad-blame__body">
+      <div class="ad-blame__entry">
+        <span class="ad-blame__range">body[0:26]</span>
+        <strong>“Versioned application data”</strong>
+        <span class="ad-blame__actor ad-blame__actor--system">
+          system / Create note
+        </span>
+      </div>
+      <div class="ad-blame__entry">
+        <span class="ad-blame__range">body[26:56]</span>
+        <strong>“ with exact visible provenance”</strong>
+        <span class="ad-blame__actor ad-blame__actor--user">
+          alice / Make the promise concrete
+        </span>
+      </div>
+    </div>
+    <div class="ad-blame__footer">
+      <span>HEAD 7fb13c3f…</span>
+      <span>UTF-16</span>
+    </div>
+  </aside>
+</section>

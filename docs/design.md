@@ -1,8 +1,18 @@
 # Server-Side Version Control for Application Documents
 
-**Status:** Draft
+**Status:** Historical application design draft
 **Primary technologies:** TypeScript, Automerge, PostgreSQL
 **Initial deployment model:** Server-authoritative; clients exchange ordinary application data and do not maintain Automerge replicas
+
+> [!IMPORTANT]
+> This document predates Adamant's current library API. It captures the
+> motivating application architecture, including one possible PostgreSQL
+> deployment, rather than the storage-agnostic package contract. Its API and
+> schema sketches may use pre-`amCamelCase` names and do not include the current
+> `batch()` or `StoredChangeSidecar` design. Use the [README](../README.md) and
+> the [current API
+> reference](https://github.com/zgotsch/adamant/blob/main/docs/src/content/docs/reference/api.md)
+> as the implementation authority.
 
 ## 1. Summary
 

@@ -28,7 +28,7 @@ import {
 | `InMemoryStorage` | Non-durable reference implementation of `AdamantStorage`. |
 | `Automerge` | The namespace from Adamant's pinned `@automerge/automerge` dependency. |
 | Error classes | Typed operational and contract failures. See [Errors and limits](/reference/errors-and-limits/). |
-| `asBatchId`, `asAmChangeHash`, `asDocumentLineage`, `asAmHeads` | Convert untrusted string values into Adamant's branded identifiers after validation at your boundary. `asAmHeads` also deduplicates and sorts. |
+| `asBatchId`, `asAmChangeHash`, `asDocumentLineage`, `asAmHeads` | Type-assert strings as branded identifiers. These helpers do not validate syntax or document membership; `asAmHeads` additionally deduplicates and sorts. |
 
 ## `createAdamant`
 
@@ -89,9 +89,9 @@ mutable in-process copy.
 | `changeAt` | `(amBaseHeads, metadata, callback, options?) => Promise<MutationResult<T, Metadata>>` | Applies one change from a non-empty historical head set while preserving current history. |
 | `diff` | `(amFromHeads, options?: DiffOptions) => Promise<readonly Automerge.Patch[]>` | Returns Automerge patches from `amFromHeads` to `options.amToHeads`, or to current heads when `amToHeads` is omitted. |
 | `blameAll` | `(options?: BlameAllOptions) => Promise<BlameAllResult<Metadata>>` | Computes visible-value and text-span provenance at current or historical heads. |
-| `exportChanges` | `(options?: ExportChangesOptions) => Promise<ChangeBundle<Metadata>>` | Exports raw changes and their metadata, optionally only after `since`. |
+| `exportChanges` | `(options?: ExportChangesOptions) => Promise<ChangeBundle<Metadata>>` | Exports raw changes and their sidecars, optionally only after `amSinceHeads`. |
 | `applyChanges` | `(bundle) => Promise<Snapshot<T>>` | Validates and atomically applies a metadata-bearing change bundle. Reapplying equivalent records is idempotent. |
-| `changeInfo` | `(amChangeHash) => Promise<ChangeInfo<Metadata> \| null>` | Returns decoded Automerge information joined to metadata. Returns `null` when the change or its metadata is absent. |
+| `changeInfo` | `(amChangeHash) => Promise<ChangeInfo<Metadata> \| null>` | Returns decoded Automerge information joined to its sidecar. Returns `null` when the change or complete sidecar is absent. |
 
 ### Reading
 
@@ -111,7 +111,20 @@ historical read, calculate a diff, guard a write, or create a branch later.
 
 ```ts
 const amCurrentSnapshot = await document.read();
-const amHistoricalSnapshot = await document.read({ amHeads: savedHeads });
+const amSavedHeads = amCurrentSnapshot.amHeads;
+const amHistoricalSnapshot = await document.read({ amHeads: amSavedHeads });
+```
+
+Diffs use an Automerge head set at both ends:
+
+```ts
+interface DiffOptions {
+  readonly amToHeads?: AmHeads;
+}
+
+const amPatches = await document.diff(amSavedHeads, {
+  amToHeads: amCurrentSnapshot.amHeads,
+});
 ```
 
 ### Changing
@@ -187,6 +200,8 @@ interface BatchInfo {
 `batch()` is generic over the callback's synchronous return value:
 
 ```ts
+const amExpectedHeads = (await document.read()).amHeads;
+
 const amBatchResult = await document.batch(
   (batch) => {
     batch.change(firstMetadata, firstCallback, {
@@ -203,6 +218,8 @@ const amBatchResult = await document.batch(
 The returned union makes empty and committed batches distinct:
 
 ```ts
+type NonEmptyReadonlyArray<Value> = readonly [Value, ...Value[]];
+
 type BatchResult<T extends DocumentData, Metadata, Value> =
   | {
       readonly kind: "noop";
@@ -215,10 +232,7 @@ type BatchResult<T extends DocumentData, Metadata, Value> =
       readonly batch: BatchInfo;
       readonly value: Value;
       readonly snapshot: Snapshot<T>;
-      readonly changes: readonly [
-        ChangeInfo<Metadata>,
-        ...ChangeInfo<Metadata>[],
-      ];
+      readonly changes: NonEmptyReadonlyArray<ChangeInfo<Metadata>>;
     };
 ```
 
@@ -228,6 +242,11 @@ are omitted, so committed `group.index` values are zero-based and dense. Adamant
 serializes once and calls `storage.commit()` once with the final bytes and every
 sidecar.
 
+Storage publication is atomic, but every step remains a historically
+addressable Automerge version. A causally valid prefix may also be imported
+before the tail. `batch` therefore does not promise transaction semantics over
+history.
+
 The generated `BatchId` exists only on a committed result and is correlation
 data, not a caller-supplied idempotency key. It does not add validation, retry,
 planning, or transaction semantics beyond the single document. A batch always
@@ -236,7 +255,16 @@ every step callback must be synchronous; returning a thenable fails with
 `INVALID_BATCH`.
 
 The builder is valid only during the outer callback. Capturing it and later
-calling `change()` also fails with `INVALID_BATCH`.
+calling `change()` also fails with `INVALID_BATCH`. At runtime it is a frozen
+plain-object facade exposing only `change()`; session state and lifecycle
+methods remain behind JavaScript `#private` fields. The current implementation
+uses one facade object, one closure, and `Object.freeze()` per batch, not a
+`Proxy` or a separate whole-document clone.
+
+Step metadata is cloned before its callback, so invalid metadata fails even if
+the step would be a noop. Step return values are ignored, while thenables are
+rejected. Thrown callbacks prevent an Adamant write but cannot undo external
+effects already performed by application code.
 
 ### Change information
 
@@ -275,6 +303,11 @@ type ChangeGroup =
 | `group` | Standalone membership, or the batch's correlation ID, zero-based index, and non-noop size. |
 | `metadata` | Required application sidecar supplied to Adamant. |
 
+The seven `am*` fields above are decoded from the Automerge change header.
+`group` is Adamant-owned durable data, and `metadata` is application-owned.
+Batch membership lives in `StoredChangeSidecar.group`; it is not embedded in
+the Automerge bytes.
+
 ## Change exchange
 
 Raw Automerge sync does not carry Adamant metadata. Use these types and
@@ -302,9 +335,17 @@ interface ExportChangesOptions {
 `documentId` routes the bundle. The random, stable `lineage` prevents a bundle
 from a different document history with the same application ID from being
 merged accidentally. `applyChanges` verifies each claimed hash against its raw
-bytes, rejects duplicate records and missing dependencies, verifies that batch
-indexes match the changes' direct causal order, and commits document bytes plus
-sidecars atomically. Standalone or batch grouping round-trips with each change.
+bytes, rejects duplicate records and second roots, validates metadata
+cloneability and group
+shape, verifies dependency closure and direct same-batch predecessor order, and
+then commits document bytes plus sidecars atomically. Standalone or batch
+grouping round-trips with each change.
+
+Bundles may contain a causal batch prefix or tail rather than every declared
+member. Every record is still submitted to storage, including an already-known
+Automerge change whose missing sidecar is being repaired. See [Validation and
+trust boundaries](/guides/validation/) for the complete import and adapter
+checks.
 
 ## Provenance
 
@@ -352,6 +393,21 @@ interface TextBlameSpan {
   readonly length: number;
   readonly amChangeHash: AmChangeHash;
 }
+
+type ValueAddress =
+  | {
+      readonly kind: "map";
+      readonly amObjectId: string;
+      readonly key: string;
+      readonly path: readonly (string | number)[];
+    }
+  | {
+      readonly kind: "list";
+      readonly amObjectId: string;
+      readonly index: number;
+      readonly amElementId: string;
+      readonly path: readonly (string | number)[];
+    };
 ```
 
 `ValueAddress` is a tagged union. Map addresses contain `amObjectId`, `key`, and
@@ -382,6 +438,37 @@ interface AdamantStorage<Metadata> {
   ): Promise<readonly StoredChangeSidecar<Metadata>[]>;
   close?(): Promise<void> | void;
 }
+
+interface StoredDocument {
+  readonly amDocumentBytes: Uint8Array;
+  readonly amHeads: AmHeads;
+  readonly lineage: DocumentLineage;
+}
+
+interface StoredChangeSidecar<Metadata> {
+  readonly amChangeHash: AmChangeHash;
+  readonly group: ChangeGroup;
+  readonly metadata: Metadata;
+}
+
+type StorageWrite<Metadata> =
+  | {
+      readonly kind: "create";
+      readonly documentId: DocumentId;
+      readonly lineage: DocumentLineage;
+      readonly amDocumentBytes: Uint8Array;
+      readonly amHeads: AmHeads;
+      readonly changeRecords: readonly PersistedChange<Metadata>[];
+    }
+  | {
+      readonly kind: "update";
+      readonly documentId: DocumentId;
+      readonly lineage: DocumentLineage;
+      readonly amExpectedHeads: AmHeads;
+      readonly amDocumentBytes: Uint8Array;
+      readonly amHeads: AmHeads;
+      readonly changeRecords: readonly PersistedChange<Metadata>[];
+    };
 ```
 
 | Type | Fields |
@@ -399,6 +486,10 @@ method. The adapter must also enforce, atomically, that records sharing a batch
 ID agree on `size` and that each `(batch ID, index)` identifies at most one
 change in the document.
 
+An update may have equal expected and resulting heads when it repairs a missing
+sidecar for existing Automerge history. Adapters must still process
+`changeRecords`; head CAS alone cannot serialize conflicting same-head repairs.
+
 ## Identifier types
 
 ```ts
@@ -408,9 +499,18 @@ type DocumentLineage = string & { /* brand */ };
 type AmChangeHash = string & { /* brand */ };
 type AmHeads = readonly AmChangeHash[];
 type DocumentData = object;
+
+function asAmChangeHash(amChangeHash: string): AmChangeHash;
+function asAmHeads(amHeads: readonly string[]): AmHeads;
+function asBatchId(id: string): BatchId;
+function asDocumentLineage(lineage: string): DocumentLineage;
 ```
 
 The brands prevent mixing arbitrary strings at compile time; they add no
 runtime representation. Creation enforces the stronger runtime invariant that a
 document root is a plain object—not an array, class instance, primitive, or
 `null`.
+
+These helpers are assertions, not parsers. `asAmHeads()` deduplicates and sorts
+its input; none of them validates identifier syntax, document ownership, or
+head membership.

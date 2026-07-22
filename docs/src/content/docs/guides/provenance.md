@@ -5,7 +5,9 @@ sidebar:
   order: 3
 ---
 
-`blameAll()` attributes the content visible at one version of a document. The Rust/WASM implementation traverses the serialized Automerge document once; Adamant then batch-loads application metadata for every referenced change.
+`blameAll()` attributes the content visible at one version of a document. The
+Rust/WASM implementation traverses the serialized Automerge document once;
+Adamant then batch-loads the complete sidecar for every referenced change.
 
 ```ts
 const amBlame = await document.blameAll();
@@ -13,7 +15,7 @@ const amBlame = await document.blameAll();
 
 ## Result shape
 
-The result has four parts:
+The result has five parts:
 
 | Field | Meaning |
 | --- | --- |
@@ -21,7 +23,7 @@ The result has four parts:
 | `indexUnit` | Always `"utf16"` |
 | `values` | Visible map properties and list elements, including direct conflicts |
 | `textSpans` | Run-compressed ranges of visible text grouped by creating change |
-| `changes` | A dictionary from referenced hash to decoded change info and metadata |
+| `changes` | A dictionary from referenced hash to decoded change info and sidecar data |
 
 Addresses include stable Automerge object or element IDs and a convenient current path. Paths are useful for display; IDs remain meaningful when list indexes move.
 
@@ -31,21 +33,21 @@ Addresses include stable Automerge object or element IDs and a convenient curren
 const amSnapshot = await document.read();
 const amBlame = await document.blameAll({ amHeads: amSnapshot.amHeads });
 
-for (const span of blame.textSpans) {
+for (const span of amBlame.textSpans) {
   if (span.path[0] !== "body") continue;
 
-  const visibleText = snapshot.value.body.slice(
+  const visibleText = amSnapshot.value.body.slice(
     span.start,
     span.start + span.length,
   );
-  const change = blame.changes[span.amChangeHash];
+  const blamedChange = amBlame.changes[span.amChangeHash];
 
-  if (change?.status === "present") {
+  if (blamedChange?.status === "present") {
     console.log({
       visibleText,
       range: [span.start, span.start + span.length],
-      actor: change.info.metadata.actor,
-      reason: change.info.metadata.reason,
+      actor: blamedChange.info.metadata.actor,
+      reason: blamedChange.info.metadata.reason,
     });
   }
 }
@@ -56,7 +58,7 @@ Adjacent characters created by the same change are coalesced into one span. All 
 ## Attribute values and conflicts
 
 ```ts
-for (const value of blame.values) {
+for (const value of amBlame.values) {
   console.log(value.address.path, value.visible.amChangeHash);
 
   for (const conflict of value.conflicts) {
@@ -74,8 +76,8 @@ for (const value of blame.values) {
 individual creators:
 
 ```ts
-for (const span of blame.textSpans) {
-  const blamed = blame.changes[span.amChangeHash];
+for (const span of amBlame.textSpans) {
+  const blamed = amBlame.changes[span.amChangeHash];
 
   if (blamed?.status === "present" && blamed.info.group.kind === "batch") {
     console.log({
@@ -97,27 +99,28 @@ visible value or span.
 Provenance can be projected at any valid head set:
 
 ```ts
-const oldSnapshot = await document.read({ amHeads: approvedHeads });
-const oldBlame = await document.blameAll({ amHeads: approvedHeads });
+const amOldSnapshot = await document.read({ amHeads: amApprovedHeads });
+const amOldBlame = await document.blameAll({ amHeads: amApprovedHeads });
 ```
 
 Use the same heads for both calls so paths and text spans describe the value you display.
 
-## Handle missing metadata
+## Handle missing sidecars
 
 The `changes` dictionary makes absence explicit:
 
 ```ts
-const change = blame.changes[span.amChangeHash];
+const blamedChange = amBlame.changes[span.amChangeHash];
 
-if (change?.status === "missing") {
-  reportIncompleteAuditRecord(change.amChangeHash);
-} else if (change?.status === "present") {
-  renderActor(change.info.metadata);
+if (blamedChange?.status === "missing") {
+  reportIncompleteAuditRecord(blamedChange.amChangeHash);
+} else if (blamedChange?.status === "present") {
+  renderActor(blamedChange.info.metadata);
 }
 ```
 
-Adamant never invents attribution metadata. A change present in Automerge history without a sidecar record is returned with `status: "missing"`.
+Adamant never invents attribution metadata or grouping. A change present in
+Automerge history without a sidecar record is returned with `status: "missing"`.
 
 ## Semantics and limits
 

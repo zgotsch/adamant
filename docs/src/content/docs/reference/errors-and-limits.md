@@ -59,12 +59,12 @@ async function rename(
 | `DOCUMENT_NOT_FOUND` | `DocumentNotFoundError` | A repository operation loads an unknown document ID. |
 | `CONCURRENT_WRITE` | `ConcurrentWriteError` | Caller `amExpectedHeads` are stale, or storage update CAS fails. Details include `documentId`, `amExpectedHeads`, and `amActualHeads`. |
 | `STORAGE_INTEGRITY` | `StorageIntegrityError` | Stored bytes, heads, lineage, sidecar results, or an expected local change violate Adamant's invariants. Details depend on the failed check. |
-| `METADATA_CONFLICT` | `MetadataConflictError` | Existing metadata or grouping for a document/change hash differs from a repeated write, or batch membership conflicts with another stored change. The complete sidecar and batch ordering are immutable. |
+| `METADATA_CONFLICT` | `MetadataConflictError` | Existing metadata or grouping for `(documentId, amChangeHash)` differs from a repeated write, or batch membership conflicts with another stored change. The complete sidecar and batch ordering are immutable. |
 | `DOCUMENT_LINEAGE_MISMATCH` | `DocumentLineageMismatchError` | An update names a lineage different from the stored document. |
 | `INVALID_DOCUMENT` | `AdamantError` | The initial document root is not a plain object. |
 | `INVALID_METADATA` | `AdamantError` | Change metadata cannot be copied with `structuredClone`. |
 | `INVALID_BASE_HEADS` | `AdamantError` | `changeAt` receives an empty head set or heads outside the document. |
-| `INVALID_CHANGE_BUNDLE` | `AdamantError` | A bundle has the wrong ID/lineage, invalid or mismatched bytes, duplicate changes, another root, missing dependencies, or otherwise cannot advance valid history. |
+| `INVALID_CHANGE_BUNDLE` | `AdamantError` | A bundle has the wrong ID/lineage, invalid or mismatched bytes, duplicate changes, another root, missing dependencies, or otherwise cannot be safely applied to or repair stored history. |
 | `INVALID_BATCH` | `AdamantError` | A batch callback returns a thenable, a step callback returns a thenable, or a captured batch builder is used after the outer callback closes. |
 | `BLAME_FAILED` | `AdamantError` | The Rust/WASM provenance projection cannot load or traverse the requested document view. Details include the document ID and requested heads. |
 
@@ -101,7 +101,14 @@ writes between load and commit.
 
 For a batch, `amExpectedHeads` is checked before the outer callback and storage
 CAS covers the final document plus every staged sidecar. A stale write rejects
-the entire batch. Adamant does not rerun the outer callback or any step.
+the entire batch. Adamant does not rerun the outer callback or any step, and it
+cannot undo external side effects those callbacks already performed.
+
+CAS over heads does not by itself protect a sidecar-only repair because that
+write can leave heads unchanged. Adapters must enforce sidecar immutability and
+document-wide batch size/index constraints in the same atomic operation. See
+[Validation and trust boundaries](/guides/validation/) for the full layered
+contract.
 
 ## Runtime and data limits
 
@@ -129,6 +136,10 @@ Adamant 0.0.0 is a technical spike with these explicit constraints:
 Metadata lives beside Automerge history, not inside its binary document. Raw
 Automerge changes or sync messages therefore do not carry it. Use
 `exportChanges` and `applyChanges` when moving history through Adamant.
+
+Adamant does not authenticate bundles, authorize metadata, or apply an
+application schema beyond structured cloneability. Validate those concerns
+before `applyChanges()`.
 
 ## Editing semantics
 

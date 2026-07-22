@@ -18,8 +18,9 @@ const bundle = await sourceDocument.exportChanges();
 Or export only changes after a known version:
 
 ```ts
+const amDestinationHeads = (await destinationDocument.read()).amHeads;
 const bundle = await sourceDocument.exportChanges({
-  amSinceHeads: destinationHeads,
+  amSinceHeads: amDestinationHeads,
 });
 ```
 
@@ -40,7 +41,8 @@ interface ChangeBundle<Metadata> {
 }
 ```
 
-Export fails if any selected Automerge change lacks metadata. A bundle is therefore safe to treat as a complete history-plus-sidecar unit.
+Export fails if any selected Automerge change lacks its complete sidecar. A
+bundle is therefore safe to treat as a complete history-plus-sidecar unit.
 
 ## Apply changes
 
@@ -53,12 +55,18 @@ The destination handle must refer to the same document ID and stable lineage. Ap
 
 `applyChanges()` merges new changes with local history, atomically persists
 their sidecars, and returns the current snapshot. Reapplying the same bundle is
-idempotent only when the durable metadata and group are equivalent.
+idempotent only when the durable metadata and group are equivalent; storage
+enforces that equality.
 
 Standalone and batch membership round-trip with each change. Batch IDs remain
 correlation only: importing a record does not create a cross-document or
 distributed transaction, and an export starting from heads inside a batch may
 legitimately contain only its later steps.
+
+Batch completeness is not required on one replica. A causally valid prefix can
+be imported and become that replica's current state, then the tail can arrive
+later. `group.size` records asserted total membership; it is not proof that all
+members are already stored locally.
 
 ## Transport bytes explicitly
 
@@ -80,15 +88,32 @@ Before persistence, Adamant verifies that:
 - each change's bytes decode to its claimed hash;
 - a hash appears at most once in the bundle;
 - imported history does not introduce a second root;
-- all new changes have satisfiable dependencies; and
+- metadata is structured-cloneable;
+- every group has a valid standalone-or-batch shape;
 - batch sizes and indexes are coherent;
 - batch step zero has no same-batch dependency, while every later step directly
   depends on the preceding index; and
-- existing metadata or grouping for a hash is not changed.
+- all new changes apply, have satisfiable dependencies, and advance heads.
+
+The predecessor for an imported batch tail may be in the bundle or already
+stored. When it is already stored, Adamant loads its sidecar to verify the same
+batch ID, preceding index, and size.
+
+After those checks, the adapter atomically rejects attempts to change an
+existing sidecar or create document-wide batch size/index conflicts. That
+adapter check is required even for a bundle containing no new Automerge
+changes: reapplying existing history can repair a missing sidecar while leaving
+heads unchanged.
 
 Malformed bundles fail with `INVALID_CHANGE_BUNDLE`. Immutable sidecar or
 document-wide batch-membership conflicts fail with `METADATA_CONFLICT`. No
 partial bundle is committed.
+
+`applyChanges()` validates while mutating; there is no validate-only API. It
+does not authenticate bundles or authorize metadata, actor IDs, timestamps, or
+messages. Authenticate the transport and validate application policy before
+calling it. See [Validation and trust boundaries](/guides/validation/) for the
+full split between core and adapter checks.
 
 ## Why not raw Automerge sync?
 

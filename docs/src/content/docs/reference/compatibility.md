@@ -71,6 +71,12 @@ Adamant callbacks. That keeps the operation API aligned with the version Adamant
 uses. A separate application dependency can resolve to a different release and
 should not be treated as Adamant's compatibility authority.
 
+Adamant's exact dependency pin governs Adamant's own package graph; it does not
+prevent an application from installing a second Automerge version elsewhere.
+Do not assume documents, drafts, proxy state, or helper behavior from that
+second copy are interchangeable. Use Adamant's re-exported namespace for
+operations on Adamant drafts.
+
 Ordinary property assignment remains valid for map/list values. For text,
 assignment replaces the value; use `Automerge.splice` when exact retained and
 inserted character provenance matters.

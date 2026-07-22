@@ -61,7 +61,7 @@ const contract = await adamant.create<Contract>(
   },
 );
 
-const generatedHeads = (await contract.read()).amHeads;
+const amGeneratedHeads = (await contract.read()).amHeads;
 
 await contract.change(
   {
@@ -75,8 +75,8 @@ await contract.change(
 
 // Make a concurrent template refresh from its earlier output. The persisted
 // result contains both the later user branch and this refreshed branch.
-const refreshed = await contract.changeAt(
-  generatedHeads,
+const amRefreshedResult = await contract.changeAt(
+  amGeneratedHeads,
   {
     actor: { type: "template", id: "purchase-v4" },
     reason: "Refresh template output",
@@ -86,9 +86,9 @@ const refreshed = await contract.changeAt(
   },
 );
 
-if (refreshed.kind === "committed") {
-  console.log(refreshed.snapshot.amHeads); // combined current heads
-  console.log(refreshed.amBranchHeads); // heads of the refreshed branch
+if (amRefreshedResult.kind === "committed") {
+  console.log(amRefreshedResult.snapshot.amHeads); // combined current heads
+  console.log(amRefreshedResult.amBranchHeads); // heads of the refreshed branch
 }
 
 const amBlame = await contract.blameAll();
@@ -129,9 +129,15 @@ One call to `change` or `changeAt` produces either:
 - `{ kind: "committed", ... }` with exactly one metadata-bearing change; or
 - `{ kind: "noop", ... }`, in which case no metadata or document write occurs.
 
-This distinction prevents metadata records that do not correspond to an actual
+This distinction prevents sidecars that do not correspond to an actual
 Automerge change. `changeAt` requires a non-empty base so every branch retains
 the document's single creation root.
+
+Public names beginning with `am` are Automerge-owned facts: for example,
+`amHeads`, `amChangeHash`, `amActorId`, `amDependencies`, and
+`amDocumentBytes`. Adamant-owned fields such as `lineage` and `group`, plus
+application-owned `metadata`, stay unprefixed. This ownership distinction also
+applies to exported types such as `AmHeads` and `AmChangeHash`.
 
 ## Ordered batches
 
@@ -176,7 +182,8 @@ historically addressable Automerge change. Noop steps are omitted, and their
 metadata is not persisted. The zero-based `change.group.index` values are dense
 across committed steps. Standalone changes report
 `group: { kind: "standalone" }`; batch changes report their batch ID, index,
-and final size.
+and final size. That `group` value is durable sidecar data keyed by
+`(documentId, amChangeHash)`; it does not live in the Automerge document.
 
 The generated batch ID correlates changes; it is not a caller-supplied
 idempotency key and does not create another history layer or a general
@@ -184,6 +191,13 @@ transaction manager. Batches operate on one document at its current heads.
 Callbacks must be synchronous. Adamant does not provide batch `changeAt`,
 cross-document transactions, planning, validation hooks, or automatic callback
 retries.
+
+The single storage write is atomic, but the batch is not indivisible history.
+After commit, every step can be read by its own `amChangeHash`; an incremental
+replica may also persist a causally valid prefix before receiving the tail. Use
+one `change()` when an intermediate state must not exist in history. See the
+[batch guide](https://github.com/zgotsch/adamant/blob/main/docs/src/content/docs/guides/documents.md#commit-ordered-changes-together)
+for the callback-scoped builder boundary and runtime shape.
 
 ## Storage contract
 
@@ -197,6 +211,7 @@ interface AdamantStorage<Metadata> {
     documentId: string,
     amChangeHashes: readonly AmChangeHash[],
   ): Promise<readonly StoredChangeSidecar<Metadata>[]>;
+  close?(): Promise<void> | void;
 }
 ```
 
@@ -208,18 +223,25 @@ record is inserted; an existing record is an idempotent success only when its
 durable metadata and group are equivalent, and otherwise fails. Within a
 document, every record sharing a batch ID must agree on `size`, and a
 `(batch ID, index)` pair can identify only one change. The adapter enforces
-those rules in the same atomic write. A PostgreSQL adapter can do so without
-introducing PostgreSQL concepts into Adamant itself.
+those rules in the same atomic write. PostgreSQL, Redis, or another backend can
+do so without introducing its storage model into Adamant itself.
+
+Head CAS alone is insufficient for sidecar repair. Applying metadata/grouping
+for a change already present in Automerge history can leave `amHeads`
+unchanged, so two conflicting repairs can both satisfy the same head
+precondition. The adapter must enforce sidecar immutability and document-wide
+batch constraints atomically against stored and incoming rows.
 
 Every write includes both a complete serialized document and the raw changes
-whose metadata must be inserted or verified. A simple adapter may store only the
+whose sidecars must be inserted or verified. A simple adapter may store only the
 snapshot; an incremental adapter may use the individual changes. `load` always
 reconstructs a complete document.
 
-Metadata is a sidecar keyed by the Automerge change hash. It is not embedded in
-Automerge's binary document and therefore does not travel with raw Automerge
-sync messages. Use `exportChanges` and `applyChanges` when moving history through
-Adamant so metadata and batch membership travel with each raw change. Bundles
+Metadata and batch grouping form a sidecar keyed by the Automerge change hash.
+They are not embedded in Automerge's binary document and therefore do not
+travel with raw Automerge sync messages. Use `exportChanges` and `applyChanges`
+when moving history through Adamant so the complete sidecar travels with each
+raw change. Bundles
 carry both the document ID and a random, stable lineage ID, which prevents
 accidentally merging history from another document. The metadata type is
 generic and values must be structured-cloneable; the storage adapter defines
@@ -227,11 +249,17 @@ which of those values it can durably encode and how durable equality is
 determined. On import, Adamant also verifies that batch indexes follow the
 changes' direct Automerge dependency order.
 
+See [Validation and trust
+boundaries](https://github.com/zgotsch/adamant/blob/main/docs/src/content/docs/guides/validation.md)
+for the complete split
+between Adamant's local/import/load checks, the adapter's atomic constraints,
+and application-owned domain validation.
+
 ## Provenance semantics
 
 `blameAll({ amHeads? })` loads the serialized document once into the Rust/WASM
 helper, traverses it there, and returns one run-compressed result. Adamant then
-batch-loads all referenced application metadata.
+batch-loads all referenced change sidecars.
 
 The result reports:
 
@@ -240,7 +268,7 @@ The result reports:
 - stable Automerge object and list-element IDs plus convenient current paths;
 - visible text spans coalesced by change hash; and
 - a normalized change dictionary, including explicit `status: "missing"`
-  entries for imported changes whose sidecar metadata is absent.
+  entries for imported changes whose sidecar is absent.
 
 Text `start` and `length` are UTF-16 code units, matching JavaScript string
 indexes. Blame is creator provenance for currently visible content: deleted text

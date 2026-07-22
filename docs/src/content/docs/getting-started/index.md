@@ -97,7 +97,8 @@ if (amChangeResult.kind === "committed") {
 }
 ```
 
-One call to `change()` returns either a `committed` result with exactly one Automerge change and one metadata record, or a `noop` result with no write.
+One call to `change()` returns either a `committed` result with exactly one
+Automerge change and one complete sidecar, or a `noop` result with no write.
 
 :::tip[Edit text precisely]
 Assigning `draft.body = "..."` replaces the whole visible string. Use `Automerge.splice()` when unchanged characters should retain their original provenance. Its offsets use UTF-16 code units, like JavaScript string indexes.
@@ -105,7 +106,8 @@ Assigning `draft.body = "..."` replaces the whole visible string. Use `Automerge
 
 ## Read provenance
 
-`blameAll()` resolves every referenced change hash to its application metadata:
+`blameAll()` resolves every referenced change hash to its Adamant sidecar and
+application metadata:
 
 ```ts
 const amSnapshot = await note.read();
@@ -114,7 +116,7 @@ const amBlame = await note.blameAll();
 for (const span of amBlame.textSpans) {
   if (span.path[0] !== "body") continue;
 
-  const text = snapshot.value.body.slice(
+  const text = amSnapshot.value.body.slice(
     span.start,
     span.start + span.length,
   );
@@ -134,3 +136,4 @@ Call `await adamant.close()` when your storage adapter owns resources such as a 
 - Use the complete [document lifecycle](/guides/documents/).
 - Explore [history and branching](/guides/history/).
 - Implement a [durable storage adapter](/guides/storage/).
+- Understand [validation and trust boundaries](/guides/validation/).

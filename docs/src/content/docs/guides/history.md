@@ -10,11 +10,11 @@ Adamant uses Automerge's change graph directly. A version is identified by a set
 ## Keep a version pointer
 
 ```ts
-const baseline = await document.read();
-await saveApprovedHeads(baseline.amHeads);
+const amBaselineSnapshot = await document.read();
+await saveApprovedHeads(amBaselineSnapshot.amHeads);
 
 // Later, reconstruct that exact version.
-const approved = await document.read({
+const amApprovedSnapshot = await document.read({
   amHeads: await loadApprovedHeads(),
 });
 ```
@@ -26,22 +26,23 @@ Head sets are lightweight version pointers. Store them when your domain needs na
 ```ts
 const amBeforeHeads = (await document.read()).amHeads;
 
-const changed = await document.change(
+const amChangedResult = await document.change(
   { actor: "alice", reason: "Update payment date" },
   (draft) => {
     draft.paymentDate = "2026-09-15";
   },
 );
 
-if (changed.kind === "committed") {
-  const patches = await document.diff(before, {
-    amToHeads: changed.snapshot.amHeads,
+if (amChangedResult.kind === "committed") {
+  const amPatches = await document.diff(amBeforeHeads, {
+    amToHeads: amChangedResult.snapshot.amHeads,
   });
-  console.log(patches);
+  console.log(amPatches);
 }
 ```
 
-Omit `amToHeads` to diff from `before` to the current stored heads. The result is Automerge's patch representation.
+Omit `amToHeads` to diff from `amBeforeHeads` to the current stored heads. The
+result is Automerge's patch representation.
 
 ## Address steps inside a batch
 
@@ -55,11 +56,11 @@ const amBatchResult = await document.batch((batch) => {
   batch.change(secondMetadata, secondEdit);
 });
 
-if (result.kind === "committed") {
-  const afterFirstStep = await document.read({
-    amHeads: [result.changes[0].amChangeHash],
+if (amBatchResult.kind === "committed") {
+  const amAfterFirstStepSnapshot = await document.read({
+    amHeads: [amBatchResult.changes[0].amChangeHash],
   });
-  console.log(afterFirstStep.value);
+  console.log(amAfterFirstStepSnapshot.value);
 }
 ```
 
@@ -76,7 +77,7 @@ It only correlates the ordered changes for application display and audit.
 `changeAt()` creates one change whose dependencies are a historical head set. It preserves work added after that version and lets Automerge combine the branches.
 
 ```ts
-const generatedHeads = (await document.read()).amHeads;
+const amGeneratedHeads = (await document.read()).amHeads;
 
 await document.change(
   { actor: "alice", reason: "Manual review" },
@@ -86,23 +87,30 @@ await document.change(
 );
 
 const amProposalResult = await document.changeAt(
-  generatedHeads,
+  amGeneratedHeads,
   { actor: "template-v4", reason: "Regenerate from template" },
   (draft) => {
     draft.title = "Asset Purchase Agreement";
   },
 );
 
-if (proposal.kind === "committed" && proposal.amBranchHeads) {
-  const proposalOnly = await document.read({ amHeads: proposal.amBranchHeads });
-  const combinedCurrent = proposal.snapshot;
+if (
+  amProposalResult.kind === "committed" &&
+  amProposalResult.amBranchHeads !== undefined
+) {
+  const amProposalOnlySnapshot = await document.read({
+    amHeads: amProposalResult.amBranchHeads,
+  });
+  const amCombinedCurrentSnapshot = amProposalResult.snapshot;
 
-  console.log(proposalOnly.value.title);
-  console.log(combinedCurrent.amHeads); // may contain multiple heads
+  console.log(amProposalOnlySnapshot.value.title);
+  console.log(amCombinedCurrentSnapshot.amHeads); // may contain multiple heads
 }
 ```
 
-`amBranchHeads` identifies the historical branch after its new change. `snapshot` is the persisted current document, which also retains changes made after `generatedHeads`.
+`amBranchHeads` identifies the historical branch after its new change.
+`snapshot` is the persisted current document, which also retains changes made
+after `amGeneratedHeads`.
 
 :::caution[The base cannot be empty]
 `changeAt()` requires at least one base head from the same document. This preserves the document's single creation root and rejects unrelated history.
@@ -113,12 +121,12 @@ if (proposal.kind === "committed" && proposal.amBranchHeads) {
 Every update is persisted with storage-level compare-and-swap against the heads Adamant loaded. `amExpectedHeads` adds an earlier application precondition:
 
 ```ts
-const plannedFrom = (await document.read()).amHeads;
+const amPlannedFromHeads = (await document.read()).amHeads;
 
 await document.change(
   metadata,
   mutate,
-  { amExpectedHeads: plannedFrom },
+  { amExpectedHeads: amPlannedFromHeads },
 );
 ```
 
@@ -141,7 +149,7 @@ Conflict presentation and resolution are product policy. Adamant provides the hi
 ```ts
 const repository = createAdamant<Metadata>({
   storage,
-  amActorId: processWriterId,
+  amActorId: amProcessWriterId,
 });
 ```
 

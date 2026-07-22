@@ -104,7 +104,8 @@ An empty callback—or one that leaves no Automerge operations—returns:
 }
 ```
 
-No document or metadata write occurs. Always narrow on `result.kind` before reading `result.change`.
+No document or sidecar write occurs. Always narrow on `amChangeResult.kind`
+before reading `amChangeResult.change`.
 
 ## Commit ordered changes together
 
@@ -161,13 +162,27 @@ the effects of earlier steps. `batch.change()` returns `void`; the ordered
 
 Each non-noop step is a real Automerge change. It has its own hash, metadata,
 message, timestamp, and historically addressable heads. The final serialized
-document and all step sidecars are sent to `storage.commit()` once. A reader can
-observe the state before the batch or after it, never a partially stored batch.
+document and all step sidecars are sent to `storage.commit()` once. Ordinary
+current reads therefore see either the previous stored snapshot or the final
+one, never a partially written document/sidecar set.
 
-Noop steps are excluded from `changes`. Their metadata is discarded, and the
-remaining `group.index` values are zero-based and dense. If every step is a
-noop, the result has `kind: "noop"`, includes the callback `value`, and performs
-no storage write. A batch ID is generated only for a committed result.
+The intermediate versions still exist in Automerge history. After commit, a
+caller can read the head of any step, and change exchange may import a causal
+prefix of the batch before its tail. This is why the API is named `batch`, not
+`transaction`: storage publication is atomic, but the history does not pretend
+that several Automerge changes are one indivisible change.
+
+Noop steps are excluded from `changes`. Their metadata is cloned and validated
+before the callback, then discarded when the step produces no Automerge
+operations. The remaining `group.index` values are zero-based and dense. If
+every step is a noop, the result has `kind: "noop"`, includes the callback
+`value`, has no `batch` field, and performs no storage write. A batch ID is
+generated only for a committed result.
+
+Batch membership is durable Adamant sidecar data. Each committed change stores
+`group: { kind: "batch", id, index, size }` beside its metadata, keyed by
+`(documentId, amChangeHash)`. It is not embedded in the Automerge bytes, so use
+Adamant change exchange—not raw Automerge sync—when grouping must travel.
 
 :::caution[Batch is deliberately narrow]
 A batch operates on one document at its current heads. The outer callback and
@@ -176,10 +191,26 @@ cross-document transaction, validation hook, plan/commit lifecycle, or
 automatic retry.
 :::
 
+:::note[The builder is a runtime boundary]
+The callback receives a frozen facade exposing only `change()`. The working
+document, staged records, `finish()`, and `close()` remain behind JavaScript
+`#private` fields, not merely TypeScript-only privacy. A captured facade is
+invalid as soon as the outer callback exits.
+
+The current implementation allocates one facade object and one closure per
+`batch()` call and uses no `Proxy` or per-property interception. Each step still
+performs the normal Automerge change work.
+:::
+
 `amExpectedHeads` belongs to the outer batch because compare-and-swap protects
 the complete unit. Individual steps accept only `amMessage` and `amTimestamp`.
 When storage CAS fails, Adamant discards the whole batch and does not rerun any
-callback.
+callback. Adamant cannot roll back external effects already performed by those
+callbacks, which is another reason they should stay deterministic and
+side-effect-light.
+
+For the exact checks performed during construction, import, load, and storage
+commit, see [Validation and trust boundaries](/guides/validation/).
 
 ## Preserve text provenance
 
@@ -206,8 +237,8 @@ Text offsets match JavaScript's `String` indexes. Compute positions and slice ou
 ## Inspect one change
 
 ```ts
-if (result.kind === "committed") {
-  const info = await project.changeInfo(result.change.amChangeHash);
+if (amChangeResult.kind === "committed") {
+  const info = await project.changeInfo(amChangeResult.change.amChangeHash);
   console.log(info?.amActorId, info?.amDependencies, info?.metadata);
 }
 ```

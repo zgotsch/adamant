@@ -7,18 +7,24 @@ const note = await repo.create("note-1", initial, {
   reason: "Create note",
 });
 
-await note.change(
-  { actor: "alice", reason: "Clarify the promise" },
-  (draft) => Automerge.splice(draft, ["body"], 26, 0, addition),
-);
+await note.batch((batch) => {
+  batch.change(
+    { actor: "alice", reason: "Clarify the promise" },
+    (draft) => Automerge.splice(draft, ["body"], 26, 0, addition),
+  );
+  batch.change(
+    { actor: "review-bot", reason: "Approve note" },
+    (draft) => { draft.status = "ready"; },
+  );
+});
 
-const provenance = await note.blameAll();`;
+const amBlame = await note.blameAll();`;
 ---
 
 <div class="ad-home">
   <ul class="ad-capability-rail" aria-label="Adamant capabilities">
     <li>Immutable history</li>
-    <li>Atomic CAS</li>
+    <li>Atomic batch writes</li>
     <li>Typed metadata</li>
     <li>Rust/WASM blame</li>
   </ul>
@@ -30,7 +36,8 @@ const provenance = await note.blameAll();`;
       <p>
         Automerge owns history, branches, merges, diffs, and serialization.
         Adamant adds the application boundary: metadata, atomic persistence,
-        historical mutation, and visible provenance.
+        ordered attributed batches, historical mutation, and visible
+        provenance.
       </p>
     </div>
     <div class="ad-api__workbench">
@@ -38,7 +45,7 @@ const provenance = await note.blameAll();`;
       <ol class="ad-callouts">
         <li><span>01</span><p><strong>Bring storage.</strong> Adamant stays database-agnostic.</p></li>
         <li><span>02</span><p><strong>Type metadata.</strong> Every commit carries your context.</p></li>
-        <li><span>03</span><p><strong>Mutate once.</strong> Commit or no-op—never an orphan record.</p></li>
+        <li><span>03</span><p><strong>Batch changes.</strong> Keep each attribution; publish in one storage commit.</p></li>
         <li><span>04</span><p><strong>Blame everything.</strong> Join visible values to their changes.</p></li>
       </ol>
     </div>
@@ -50,7 +57,7 @@ const provenance = await note.blameAll();`;
       <h2 id="visible-history">History you can point at.</h2>
       <p>
         <code>blameAll()</code> traverses the document once in Rust/WASM, then
-        joins every visible span to typed application metadata in one batch.
+        joins every visible span to its typed sidecar in one load.
       </p>
     </div>
     <div class="ad-provenance__instrument" role="group" aria-label="A sentence attributed to two changes">
@@ -65,7 +72,7 @@ const provenance = await note.blameAll();`;
       <div class="ad-performance-line">
         <span>ONE DOCUMENT LOAD</span>
         <span>ONE WASM TRAVERSAL</span>
-        <span>ONE METADATA BATCH</span>
+        <span>ONE SIDECAR BATCH</span>
       </div>
     </div>
   </section>
@@ -84,7 +91,7 @@ const provenance = await note.blameAll();`;
         <h3>Adamant owns</h3>
         <ul>
           <li>Automerge document lifecycle</li>
-          <li>Change-to-metadata association</li>
+          <li>Sidecar association and batch grouping</li>
           <li>Historical branches and merge</li>
           <li>Visible provenance</li>
           <li>Atomic storage contract</li>

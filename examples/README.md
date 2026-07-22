@@ -25,9 +25,11 @@ one document and persists their final bytes and sidecars in one storage commit.
 It prints the generated correlation ID, dense step order, the historically
 addressable state after the first change, and the final document.
 
-A batch is not a general transaction system: it cannot span documents, branch
-from historical heads, run asynchronous work, validate domain invariants, or
-retry callbacks automatically.
+A batch is not a transaction over history. Its one storage write publishes the
+final document and sidecars atomically, but each step remains historically
+addressable and an incremental replica may temporarily store a causal prefix.
+It also cannot span documents, branch from historical heads, run asynchronous
+work, validate domain invariants, or retry callbacks automatically.
 
 ## String document
 

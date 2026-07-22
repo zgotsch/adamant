@@ -942,14 +942,14 @@ export class AdamantDocument<T extends DocumentData, Metadata> {
       );
     }
     const change = persistedChange(amChangeBytes, metadata, standaloneGroup);
-    const newAmBranchHeads = amBranchHeads ?? amHeads;
-    if (!newAmBranchHeads.includes(change.amChangeHash)) {
+    const amNewBranchHeads = amBranchHeads ?? amHeads;
+    if (!amNewBranchHeads.includes(change.amChangeHash)) {
       throw new StorageIntegrityError(
         `Last local Automerge change ${change.amChangeHash} is not a new head`,
         {
           documentId: this.id,
           amChangeHash: change.amChangeHash,
-          newAmBranchHeads,
+          amBranchHeads: amNewBranchHeads,
         },
       );
     }

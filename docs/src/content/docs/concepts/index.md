@@ -14,15 +14,19 @@ Every successful standalone mutation follows the same path:
 1. Your callback edits an Automerge draft.
 2. Automerge emits one immutable change with a content-derived hash.
 3. Adamant pairs that hash with your typed metadata.
-4. Your storage adapter atomically commits the complete document bytes and metadata record using compare-and-swap.
+4. Your storage adapter atomically commits the complete document bytes and
+   change sidecar using compare-and-swap.
 5. Adamant returns the new immutable snapshot and head set.
 
-If the callback creates no Automerge operations, Adamant returns `kind: "noop"` and does not manufacture a metadata record.
+If the callback creates no Automerge operations, Adamant returns `kind: "noop"`
+and does not manufacture a sidecar.
 
 `batch()` repeats the change-building portion against one private working
 document, then crosses the storage boundary once. Each non-noop step remains a
 distinct Automerge change with its own metadata; the final document bytes and
-every sidecar become visible atomically.
+every sidecar become visible atomically. Those step changes remain separate
+historical versions after the commit, so a batch is not a transaction over
+Automerge history.
 
 ## Core objects
 
@@ -76,6 +80,25 @@ as standalone. Changes created together by `batch()` share a generated batch ID
 and record their zero-based index and final batch size. This is correlation
 data—not a second history graph or a transaction coordinator.
 
+## Naming shows ownership
+
+Adamant prefixes public Automerge facts with `am` so they cannot be mistaken
+for application or Adamant data. Examples include `amHeads`, `amChangeHash`,
+`amActorId`, `amActorSequence`, `amDependencies`, `amDocumentBytes`, and
+`amOperationId`. Their exported types follow the same rule: `AmHeads` and
+`AmChangeHash`.
+
+The unprefixed fields in `ChangeInfo` have different owners:
+
+- `metadata` is supplied and interpreted by the application; and
+- `group` is Adamant's durable standalone-or-batch classification.
+
+Likewise, `documentId` and `lineage` are Adamant identifiers, while
+`Snapshot.value` is the application document value. When calling Automerge
+directly, its upstream API still uses its own names such as `actor`, `seq`,
+`deps`, `time`, and `message`; Adamant translates those into the explicit
+`amCamelCase` wrapper fields.
+
 ## Heads are versions
 
 History is a directed acyclic graph, so a version is a **set of heads**, not an incrementing integer.
@@ -87,22 +110,45 @@ History is a directed acyclic graph, so a version is a **set of heads**, not an 
 - `changeAt(amBaseHeads, ...)` starts a new change from history while retaining newer work.
 - A current snapshot can have multiple heads when concurrent branches have merged without collapsing to a single new change.
 
-Adamant does not invent branch names or mutable branch pointers. Applications can store meaningful head sets—such as `approvedHeads` or `generatedHeads`—in their own domain model.
+Adamant does not invent branch names or mutable branch pointers. Applications
+can store meaningful head sets—such as `amApprovedHeads` or
+`amGeneratedHeads`—in their own domain model.
 
-## Metadata is a sidecar
+## Metadata and batch membership are sidecars
 
-Application metadata is intentionally not embedded in Automerge's binary document. This keeps the core history engine independent of your authorization, audit, source, and workflow model.
+Application metadata and Adamant's batch membership are intentionally not
+embedded in Automerge's binary document. They live together in a
+`StoredChangeSidecar`, keyed by `(documentId, amChangeHash)`:
+
+```ts
+interface StoredChangeSidecar<Metadata> {
+  amChangeHash: AmChangeHash;
+  metadata: Metadata;
+  group:
+    | { kind: "standalone" }
+    | { kind: "batch"; id: BatchId; index: number; size: number };
+}
+```
+
+This keeps the core history engine independent of application authorization,
+audit, source, and workflow models while making batch correlation durable.
+`changeInfo()`, `blameAll()`, `exportChanges()`, and `applyChanges()` all carry
+the same grouping data.
 
 That separation has consequences:
 
 - metadata must be structured-cloneable;
 - the adapter chooses its durable encoding and equality rules;
-- document bytes and metadata records must commit atomically; and
-- raw Automerge sync does not carry metadata—use Adamant [change exchange](/guides/change-exchange/) when metadata must travel with history.
+- document bytes and sidecars must commit atomically; and
+- raw Automerge sync carries neither metadata nor batch grouping—use Adamant
+  [change exchange](/guides/change-exchange/) when the complete sidecar must
+  travel with history.
 
 ## Provenance is a projection
 
-`blameAll()` asks a Rust/WASM reader to traverse one serialized document and attribute all currently visible content. Adamant then batch-loads metadata for the referenced hashes.
+`blameAll()` asks a Rust/WASM reader to traverse one serialized document and
+attribute all currently visible content. Adamant then batch-loads sidecars for
+the referenced hashes.
 
 The result is creator provenance, not a complete audit log. It answers **which change created what is visible now**. Deleted content, counter contributions, and formatting-only mark changes require different semantics and are not inferred.
 
@@ -116,9 +162,12 @@ Adamant deliberately leaves these decisions to the application:
 - template execution and product workflows; and
 - policy for presenting or resolving Automerge conflicts.
 
-Batch validation, cross-document transactions, planning, and asynchronous work
-also remain application concerns. A batch supplies one narrow guarantee: an
-ordered set of changes for one current document is persisted together.
+Domain validation, cross-document transactions, planning, and asynchronous
+work remain application concerns. Adamant does validate the structural and
+causal integrity of batches and imported bundles; see [Validation and trust
+boundaries](/guides/validation/). A batch supplies one narrow durability
+guarantee: an ordered set of changes for one current document is persisted in
+one storage commit. It does not erase the intermediate Automerge versions.
 
 The library boundary stays small: versioned documents in, durable changes and exact visible provenance out.
 

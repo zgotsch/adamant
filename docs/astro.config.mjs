@@ -7,7 +7,7 @@ export default defineConfig({
       title: "ADAMANT",
       titleDelimiter: "//",
       description:
-        "Automerge-backed version control, typed change metadata, pluggable storage, and exact visible provenance for application data.",
+        "Automerge-backed version control, attributed change batches, pluggable storage, and exact visible provenance for application data.",
       favicon: "/favicon.svg",
       logo: {
         dark: "./src/assets/logo-dark.svg",
@@ -50,6 +50,10 @@ export default defineConfig({
             { label: "Visible provenance", link: "/guides/provenance/" },
             { label: "Build a storage adapter", link: "/guides/storage/" },
             { label: "Exchange changes", link: "/guides/change-exchange/" },
+            {
+              label: "Validation boundaries",
+              link: "/guides/validation/",
+            },
           ],
         },
         {

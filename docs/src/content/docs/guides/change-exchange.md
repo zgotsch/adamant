@@ -68,6 +68,12 @@ be imported and become that replica's current state, then the tail can arrive
 later. `group.size` records asserted total membership; it is not proof that all
 members are already stored locally.
 
+Historical batches use the same bundle shape and validation rules as current
+batches. Their branch origin is already encoded in each Automerge change's
+dependencies; neither `PersistedChange` nor `ChangeGroup` gains a `batchAt`
+marker. A partial causal prefix of a historical batch is therefore valid under
+the same rules.
+
 ## Transport bytes explicitly
 
 `Uint8Array` is not represented faithfully by plain JSON. A JSON transport must encode each `amChangeBytes` value, for example as base64, and reconstruct the typed array before `applyChanges()`:

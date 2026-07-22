@@ -112,8 +112,44 @@ if (
 `snapshot` is the persisted current document, which also retains changes made
 after `amGeneratedHeads`.
 
+## Build a linear batch from history
+
+`batchAt()` extends the same branching model across several separately
+attributed changes:
+
+```ts
+const amCurrentHeads = (await document.read()).amHeads;
+
+const amProposalBatchResult = await document.batchAt(
+  amGeneratedHeads,
+  (batch) => {
+    batch.change(firstProposalMetadata, firstProposalEdit);
+    batch.change(secondProposalMetadata, secondProposalEdit);
+  },
+  { amExpectedHeads: amCurrentHeads },
+);
+
+if (amProposalBatchResult.kind === "committed") {
+  const amProposalOnlySnapshot = await document.read({
+    amHeads: amProposalBatchResult.amBranchHeads,
+  });
+  const amCombinedCurrentSnapshot = amProposalBatchResult.snapshot;
+}
+```
+
+The first non-noop step starts at `amGeneratedHeads`. Each later non-noop step
+uses the previous branch head, so the result is one causal chain rather than
+several sibling changes from the original base. A committed result always
+includes `amBranchHeads` for the branch-only view. Its `snapshot` is the
+combined current view and preserves work newer than the base.
+
+If every step is a noop, no branch is created: the result contains the current
+snapshot and `changes: []`, without a batch ID or `amBranchHeads`.
+
 :::caution[The base cannot be empty]
-`changeAt()` requires at least one base head from the same document. This preserves the document's single creation root and rejects unrelated history.
+`changeAt()` and `batchAt()` require at least one base head from the same
+document. This preserves the document's single creation root and rejects
+unrelated history.
 :::
 
 ## Use optimistic preconditions
@@ -132,9 +168,11 @@ await document.change(
 
 If the stored version is already different, Adamant throws `ConcurrentWriteError` before running `mutate`. If another process wins after the callback starts, the adapter's atomic commit rejects the stale write.
 
-For `batch()`, the optional `amExpectedHeads` check happens once before the outer
-callback. The adapter performs one final CAS from the originally loaded heads
-to the batch's final heads.
+For `batch()` and `batchAt()`, the optional `amExpectedHeads` check happens once
+before the outer callback. It always describes the complete current stored
+heads. For `batchAt()`, it is distinct from the historical `amBaseHeads` that
+select the version to edit. The adapter performs one final CAS from the
+originally loaded current heads to the batch's combined final heads.
 
 Adamant does not retry mutation callbacks. A callback may perform work that is unsafe to execute twice, and rebuilding a stale plan is an application decision. Catch the error, re-read, and deliberately construct the next attempt.
 

@@ -63,7 +63,7 @@ async function rename(
 | `DOCUMENT_LINEAGE_MISMATCH` | `DocumentLineageMismatchError` | An update names a lineage different from the stored document. |
 | `INVALID_DOCUMENT` | `AdamantError` | The initial document root is not a plain object. |
 | `INVALID_METADATA` | `AdamantError` | Change metadata cannot be copied with `structuredClone`. |
-| `INVALID_BASE_HEADS` | `AdamantError` | `changeAt` receives an empty head set or heads outside the document. |
+| `INVALID_BASE_HEADS` | `AdamantError` | `changeAt` or `batchAt` receives an empty head set or heads outside the document. |
 | `INVALID_CHANGE_BUNDLE` | `AdamantError` | A bundle has the wrong ID/lineage, invalid or mismatched bytes, duplicate changes, another root, missing dependencies, or otherwise cannot be safely applied to or repair stored history. |
 | `INVALID_BATCH` | `AdamantError` | A batch callback returns a thenable, a step callback returns a thenable, or a captured batch builder is used after the outer callback closes. |
 | `BLAME_FAILED` | `AdamantError` | The Rust/WASM provenance projection cannot load or traverse the requested document view. Details include the document ID and requested heads. |
@@ -76,7 +76,7 @@ root.
 Code that calls Adamant must still handle `unknown`. These failures can pass
 through without an `AdamantErrorCode`:
 
-- exceptions thrown by a `change`, `changeAt`, or batch callback;
+- exceptions thrown by a `change`, `changeAt`, `batch`, or `batchAt` callback;
 - application-specific errors thrown by a storage adapter;
 - lower-level Automerge errors from loading, historical views, or diffs; and
 - runtime failures outside an Adamant boundary.
@@ -99,10 +99,12 @@ Storage CAS remains required even when every caller supplies `amExpectedHeads`.
 The option rejects a stale plan before its callback; adapter CAS prevents lost
 writes between load and commit.
 
-For a batch, `amExpectedHeads` is checked before the outer callback and storage
-CAS covers the final document plus every staged sidecar. A stale write rejects
-the entire batch. Adamant does not rerun the outer callback or any step, and it
-cannot undo external side effects those callbacks already performed.
+For `batch()` and `batchAt()`, `amExpectedHeads` is checked before the outer
+callback and storage CAS covers the final document plus every staged sidecar.
+For `batchAt()`, that precondition describes the complete current stored heads,
+not the historical base. A stale write rejects the entire batch. Adamant does
+not rerun the outer callback or any step, and it cannot undo external side
+effects those callbacks already performed.
 
 CAS over heads does not by itself protect a sidecar-only repair because that
 write can leave heads unchanged. Adapters must enforce sidecar immutability and
@@ -122,14 +124,16 @@ Adamant 0.0.0 is a technical spike with these explicit constraints:
   set according to its codec.
 - One serial writer per Automerge actor ID. Do not share an explicit `amActorId`
   between concurrent processes.
-- Non-empty, document-local heads for `changeAt`, preserving a single creation
-  root.
+- Non-empty, document-local heads for `changeAt` and `batchAt`, preserving a
+  single creation root.
 - At most one new local Automerge change per `change` or `changeAt` call. A
   no-op writes neither metadata nor document state.
-- Batches are single-document and start only from current heads. Every non-noop
-  step is one change, and all final bytes and sidecars use one storage commit.
-- Batch callbacks are synchronous. There is no batch `changeAt`, plan/commit
-  lifecycle, domain validator, cross-document transaction, or automatic retry.
+- Batches are single-document. `batch()` starts from current heads;
+  `batchAt()` creates a linear chain from explicit historical heads while its
+  persisted snapshot preserves newer current work. Every non-noop step is one
+  change, and all final bytes and sidecars use one storage commit.
+- Batch callbacks are synchronous. There is no plan/commit lifecycle, domain
+  validator, cross-document transaction, or automatic retry.
 - No built-in durable adapter. `InMemoryStorage` exists for tests and
   integration work and loses all state with the process.
 

@@ -76,24 +76,35 @@ export interface BatchInfo {
 
 export type NonEmptyReadonlyArray<Value> = readonly [Value, ...Value[]];
 
-export type BatchResult<
+type NoopBatchResult<T extends DocumentData, Value> = {
+  readonly kind: "noop";
+  readonly value: Value;
+  readonly snapshot: Snapshot<T>;
+  readonly changes: readonly [];
+};
+
+type CommittedBatchResult<
   T extends DocumentData,
   Metadata,
   Value,
-> =
-  | {
-      readonly kind: "noop";
-      readonly value: Value;
-      readonly snapshot: Snapshot<T>;
-      readonly changes: readonly [];
-    }
-  | {
-      readonly kind: "committed";
-      readonly batch: BatchInfo;
-      readonly value: Value;
-      readonly snapshot: Snapshot<T>;
-      readonly changes: NonEmptyReadonlyArray<ChangeInfo<Metadata>>;
-    };
+> = {
+  readonly kind: "committed";
+  readonly batch: BatchInfo;
+  readonly value: Value;
+  readonly snapshot: Snapshot<T>;
+  readonly changes: NonEmptyReadonlyArray<ChangeInfo<Metadata>>;
+};
+
+export type BatchResult<T extends DocumentData, Metadata, Value> =
+  | NoopBatchResult<T, Value>
+  | CommittedBatchResult<T, Metadata, Value>;
+
+export type BatchAtResult<T extends DocumentData, Metadata, Value> =
+  | NoopBatchResult<T, Value>
+  | (CommittedBatchResult<T, Metadata, Value> & {
+      /** Final heads of the historical branch; the snapshot also retains newer history. */
+      readonly amBranchHeads: AmHeads;
+    });
 
 export interface PersistedChange<Metadata> {
   readonly amChangeHash: AmChangeHash;

@@ -22,9 +22,10 @@ If the callback creates no Automerge operations, Adamant returns `kind: "noop"`
 and does not manufacture a sidecar.
 
 `batch()` repeats the change-building portion against one private working
-document, then crosses the storage boundary once. Each non-noop step remains a
-distinct Automerge change with its own metadata; the final document bytes and
-every sidecar become visible atomically. Those step changes remain separate
+document at current heads; `batchAt()` does so from explicit historical heads.
+Both cross the storage boundary once. Each non-noop step remains a distinct
+Automerge change with its own metadata; the final document bytes and every
+sidecar become visible atomically. Those step changes remain separate
 historical versions after the commit, so a batch is not a transaction over
 Automerge history.
 
@@ -76,9 +77,9 @@ interface ChangeInfo<Metadata> {
 The change hash is the stable join key between Automerge history and the metadata sidecar.
 
 Every `ChangeInfo` also has a `group`. Standalone mutations identify themselves
-as standalone. Changes created together by `batch()` share a generated batch ID
-and record their zero-based index and final batch size. This is correlation
-data—not a second history graph or a transaction coordinator.
+as standalone. Changes created together by `batch()` or `batchAt()` share a
+generated batch ID and record their zero-based index and final batch size. This
+is correlation data—not a second history graph or a transaction coordinator.
 
 ## Naming shows ownership
 
@@ -108,6 +109,9 @@ History is a directed acyclic graph, so a version is a **set of heads**, not an 
   stores the chain in one commit.
 - `read({ amHeads })` opens an immutable historical view.
 - `changeAt(amBaseHeads, ...)` starts a new change from history while retaining newer work.
+- `batchAt(amBaseHeads, ...)` starts an ordered chain from history; each step
+  extends the preceding branch step while the persisted snapshot retains newer
+  work.
 - A current snapshot can have multiple heads when concurrent branches have merged without collapsing to a single new change.
 
 Adamant does not invent branch names or mutable branch pointers. Applications
@@ -166,8 +170,9 @@ Domain validation, cross-document transactions, planning, and asynchronous
 work remain application concerns. Adamant does validate the structural and
 causal integrity of batches and imported bundles; see [Validation and trust
 boundaries](/guides/validation/). A batch supplies one narrow durability
-guarantee: an ordered set of changes for one current document is persisted in
-one storage commit. It does not erase the intermediate Automerge versions.
+guarantee: an ordered set of changes for one document is persisted in one
+storage commit. A historical batch uses that same guarantee and data model; it
+does not erase the intermediate Automerge versions or hide its branch.
 
 The library boundary stays small: versioned documents in, durable changes and exact visible provenance out.
 

@@ -13,7 +13,8 @@ that Automerge does not provide:
 
 - required, caller-defined metadata for each change;
 - atomic document-plus-metadata persistence with compare-and-swap;
-- ordered, separately attributed change batches with one storage commit;
+- ordered, separately attributed current or historical change batches with one
+  storage commit;
 - historical `changeAt` as a first-class operation;
 - metadata-preserving change exchange; and
 - whole-document visible map, list, direct-conflict, and text provenance.
@@ -124,6 +125,16 @@ See [`examples/batch.ts`](examples/batch.ts) for ordered batch steps, a generate
 correlation ID, historical access to an intermediate change, and one atomic
 storage write.
 
+For a linear batch branched from historical heads, run:
+
+```sh
+bun run example:batch-at
+```
+
+See [`examples/batch-at.ts`](examples/batch-at.ts) for the distinction between
+the historical base, the complete current-head precondition, the branch-only
+view, and the combined persisted view.
+
 One call to `change` or `changeAt` produces either:
 
 - `{ kind: "committed", ... }` with exactly one metadata-bearing change; or
@@ -187,8 +198,9 @@ and final size. That `group` value is durable sidecar data keyed by
 
 The generated batch ID correlates changes; it is not a caller-supplied
 idempotency key and does not create another history layer or a general
-transaction manager. Batches operate on one document at its current heads.
-Callbacks must be synchronous. Adamant does not provide batch `changeAt`,
+transaction manager. `batch()` starts at the current heads. `batchAt()` starts
+at an explicit, non-empty historical head set while preserving the newer
+current history. Callbacks must be synchronous. Adamant does not provide
 cross-document transactions, planning, validation hooks, or automatic callback
 retries.
 
@@ -198,6 +210,45 @@ replica may also persist a causally valid prefix before receiving the tail. Use
 one `change()` when an intermediate state must not exist in history. See the
 [batch guide](https://github.com/zgotsch/adamant/blob/main/docs/src/content/docs/guides/documents.md#commit-ordered-changes-together)
 for the callback-scoped builder boundary and runtime shape.
+
+## Historical batches
+
+`batchAt()` is the batched form of `changeAt()`. It creates one linear branch
+whose first non-noop step depends on `amBaseHeads` and whose later non-noop
+steps depend on the preceding branch step:
+
+```ts
+const amHistoricalBaseHeads = amGeneratedHeads;
+const amExpectedCurrentHeads = (await contract.read()).amHeads;
+
+const amHistoricalBatchResult = await contract.batchAt(
+  amHistoricalBaseHeads,
+  (batch) => {
+    batch.change(firstMetadata, firstHistoricalEdit);
+    batch.change(secondMetadata, secondHistoricalEdit);
+  },
+  { amExpectedHeads: amExpectedCurrentHeads },
+);
+
+if (amHistoricalBatchResult.kind === "committed") {
+  const amBranchOnlySnapshot = await contract.read({
+    amHeads: amHistoricalBatchResult.amBranchHeads,
+  });
+  console.log(amBranchOnlySnapshot.value); // historical branch only
+  console.log(amHistoricalBatchResult.snapshot.value); // combined current view
+}
+```
+
+The two head sets serve different purposes. `amBaseHeads` selects the version
+to edit. `amExpectedHeads`, when supplied, must equal the complete currently
+stored heads and rejects a stale plan before callbacks run. The committed
+`snapshot` preserves both the new branch and work newer than the base, while
+the required `amBranchHeads` selects the branch by itself.
+
+An all-noop `batchAt()` creates no batch ID or branch, performs no write, and
+returns the unchanged current snapshot. A committed historical batch has the
+same durable `group` sidecars and one atomic storage publication as `batch()`;
+its intermediate Automerge versions remain addressable and exchangeable.
 
 ## Storage contract
 
@@ -288,10 +339,12 @@ one author.
 
 ## Concurrency and actor IDs
 
-Storage CAS prevents lost server writes. `amExpectedHeads` can additionally reject
-a stale caller plan before a standalone mutation callback runs or, for a batch,
-once before any batch callback runs. Adamant does not automatically retry
-callbacks because callbacks may not be safe to execute twice.
+Storage CAS prevents lost server writes. `amExpectedHeads` can additionally
+reject a stale caller plan before a standalone mutation callback runs or, for
+`batch()` and `batchAt()`, once before any batch callback runs. On `batchAt()`
+it names the complete current heads, not the historical base. Adamant does not
+automatically retry callbacks because callbacks may not be safe to execute
+twice.
 
 Each repository instance gets a random Automerge actor ID by default. If an
 application supplies `amActorId`, it must not use that ID concurrently in multiple

@@ -63,16 +63,21 @@ One `commit()` must atomically:
 
 If any check fails, none of the write may become visible.
 
-`batch()` relies on this existing plural contract. It supplies every non-noop
-step in one `changeRecords` array and the final serialized document in the same
-update. A conforming adapter must support any non-empty record count, not only
-the single record normally produced by `change()`.
+`batch()` and `batchAt()` rely on this existing plural contract. They supply
+every non-noop step in one `changeRecords` array and the final serialized
+document in the same update. A conforming adapter must support any non-empty
+record count, not only the single record normally produced by `change()`.
+
+There is no historical-batch storage variant. `batchAt()` persists the combined
+current document, including history newer than its base, using CAS against the
+current heads Adamant loaded. The Automerge dependencies identify its branch;
+the sidecars use the same batch ID, index, and size as `batch()`.
 
 :::danger[Sidecars and document bytes are one storage transaction]
 Persisting them separately creates changes that cannot be audited or sidecars
 that name history users can never read. Atomicity is part of Adamant's
 correctness model, not an optimization. This storage transaction does not hide
-the separate historical versions created by `batch()`.
+the separate historical versions created by `batch()` or `batchAt()`.
 :::
 
 ## Sidecars are immutable

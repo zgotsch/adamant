@@ -12,6 +12,7 @@ import {
   InMemoryStorage,
   createAdamant,
   type AdamantStorage,
+  type BatchAtResult,
   type BatchId,
   type AmChangeHash,
   type AmHeads,
@@ -87,6 +88,7 @@ mutable in-process copy.
 | `change` | `(metadata, callback, options?) => Promise<MutationResult<T, Metadata>>` | Applies one change to the current document. |
 | `batch` | `(callback, options?) => Promise<BatchResult<T, Metadata, Result>>` | Applies ordered, separately attributed changes to the current document and persists them together. |
 | `changeAt` | `(amBaseHeads, metadata, callback, options?) => Promise<MutationResult<T, Metadata>>` | Applies one change from a non-empty historical head set while preserving current history. |
+| `batchAt` | `(amBaseHeads, callback, options?) => Promise<BatchAtResult<T, Metadata, Result>>` | Applies a linear batch from a non-empty historical head set while preserving current history. |
 | `diff` | `(amFromHeads, options?: DiffOptions) => Promise<readonly Automerge.Patch[]>` | Returns Automerge patches from `amFromHeads` to `options.amToHeads`, or to current heads when `amToHeads` is omitted. |
 | `blameAll` | `(options?: BlameAllOptions) => Promise<BlameAllResult<Metadata>>` | Computes visible-value and text-span provenance at current or historical heads. |
 | `exportChanges` | `(options?: ExportChangesOptions) => Promise<ChangeBundle<Metadata>>` | Exports raw changes and their sidecars, optionally only after `amSinceHeads`. |
@@ -234,6 +236,22 @@ type BatchResult<T extends DocumentData, Metadata, Value> =
       readonly snapshot: Snapshot<T>;
       readonly changes: NonEmptyReadonlyArray<ChangeInfo<Metadata>>;
     };
+
+type BatchAtResult<T extends DocumentData, Metadata, Value> =
+  | {
+      readonly kind: "noop";
+      readonly value: Value;
+      readonly snapshot: Snapshot<T>;
+      readonly changes: readonly [];
+    }
+  | {
+      readonly kind: "committed";
+      readonly batch: BatchInfo;
+      readonly value: Value;
+      readonly snapshot: Snapshot<T>;
+      readonly changes: NonEmptyReadonlyArray<ChangeInfo<Metadata>>;
+      readonly amBranchHeads: AmHeads;
+    };
 ```
 
 Each `batch.change()` runs synchronously and sees all earlier staged changes.
@@ -245,21 +263,58 @@ sidecar.
 Storage publication is atomic, but every step remains a historically
 addressable Automerge version. A causally valid prefix may also be imported
 before the tail. `batch` therefore does not promise transaction semantics over
-history.
+history. The same rules apply to `batchAt()`.
+
+`batchAt()` accepts the same callback facade but constructs the chain from an
+explicit historical version:
+
+```ts
+const amHistoricalBatchResult = await document.batchAt(
+  amHistoricalBaseHeads,
+  (batch) => {
+    batch.change(firstMetadata, firstHistoricalCallback);
+    batch.change(secondMetadata, secondHistoricalCallback);
+  },
+  { amExpectedHeads: amCurrentSnapshot.amHeads },
+);
+
+if (amHistoricalBatchResult.kind === "committed") {
+  const amBranchOnlySnapshot = await document.read({
+    amHeads: amHistoricalBatchResult.amBranchHeads,
+  });
+  console.log(amBranchOnlySnapshot.value);
+  console.log(amHistoricalBatchResult.snapshot.value); // combined current view
+}
+```
+
+The first non-noop step depends on `amBaseHeads`; every later non-noop step
+depends on the preceding branch step. The committed `snapshot` is the complete
+persisted document, including history that was already newer than the base.
+Its required `amBranchHeads` selects the new branch alone.
+
+`amBaseHeads` and `amExpectedHeads` are deliberately separate. The base selects
+the version edited by the batch. The optional precondition must equal the
+complete current stored heads and is checked before the outer callback. The
+storage update still compares against the current heads Adamant originally
+loaded.
+
+An all-noop `batchAt()` returns the outer callback value, current snapshot, and
+`changes: []`; it has neither `batch` nor `amBranchHeads`, creates no branch,
+and performs no storage write.
 
 The generated `BatchId` exists only on a committed result and is correlation
 data, not a caller-supplied idempotency key. It does not add validation, retry,
-planning, or transaction semantics beyond the single document. A batch always
-starts at current heads and cannot call `changeAt()`. The outer callback and
-every step callback must be synchronous; returning a thenable fails with
-`INVALID_BATCH`.
+planning, or transaction semantics beyond the single document. `batch()`
+starts at current heads; `batchAt()` starts at explicit non-empty,
+document-local heads. The outer callback and every step callback must be
+synchronous; returning a thenable fails with `INVALID_BATCH`.
 
 The builder is valid only during the outer callback. Capturing it and later
 calling `change()` also fails with `INVALID_BATCH`. At runtime it is a frozen
 plain-object facade exposing only `change()`; session state and lifecycle
 methods remain behind JavaScript `#private` fields. The current implementation
-uses one facade object, one closure, and `Object.freeze()` per batch, not a
-`Proxy` or a separate whole-document clone.
+uses one facade object, one closure, and `Object.freeze()` per `batch()` or
+`batchAt()` call, not a `Proxy` or a separate whole-document clone.
 
 Step metadata is cloned before its callback, so invalid metadata fails even if
 the step would be a noop. Step return values are ignored, while thenables are

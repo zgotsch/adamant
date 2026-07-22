@@ -34,6 +34,12 @@ The repository also includes an ordered batch example:
 bun run example:batch
 ```
 
+To build an ordered batch from historical heads while preserving newer work:
+
+```sh
+bun run example:batch-at
+```
+
 ## Create a document
 
 Metadata is an application-defined type. Adamant requires one value of that type for every committed change.

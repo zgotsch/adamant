@@ -27,8 +27,8 @@ Before or while constructing local changes, Adamant enforces:
 - metadata can be detached with `structuredClone()`;
 - optional `amExpectedHeads` match the loaded heads as a set before the
   mutation callback runs;
-- `changeAt()` receives a non-empty head set that Automerge can view in this
-  document;
+- `changeAt()` and `batchAt()` receive a non-empty head set whose hashes are
+  present in this document and which Automerge can view;
 - every committed `change()` or `changeAt()` exposes exactly one new local
   Automerge change; and
 - a no-op produces no document or sidecar write.
@@ -40,7 +40,7 @@ instead of disappearing silently.
 
 ### Batch construction
 
-For `batch()`, Adamant additionally enforces:
+For `batch()` and `batchAt()`, Adamant additionally enforces:
 
 - the outer callback and every step callback are synchronous;
 - the callback receives a frozen facade exposing only `change()`;
@@ -50,17 +50,26 @@ For `batch()`, Adamant additionally enforces:
 - final document bytes plus every committed sidecar are sent to one
   `storage.commit()` call.
 
+For `batchAt()`, the first non-noop step uses the supplied historical
+`amBaseHeads`. Every later non-noop step uses the preceding branch head, making
+one linear causal chain. The optional `amExpectedHeads` remains a precondition
+on the complete current stored heads; it is not compared with `amBaseHeads`.
+The committed result exposes the final branch as required `amBranchHeads` while
+its `snapshot` contains the combined persisted document.
+
 An all-noop batch returns its callback value, `changes: []`, no `batch` field,
-and performs no storage write. If a callback or metadata clone throws, Adamant
-does not call storage. It cannot undo network calls, messages, or other external
-effects the callback already performed.
+and performs no storage write. An all-noop `batchAt()` also has no
+`amBranchHeads` and creates no branch. If a callback or metadata clone throws,
+Adamant does not call storage. It cannot undo network calls, messages, or other
+external effects the callback already performed.
 
 :::note[Why this is a batch, not a transaction]
 Atomicity ends at the storage publication boundary. Current readers see the old
 stored snapshot or the final stored snapshot during one conforming commit, but
 every non-noop step remains an addressable Automerge version afterward. A
 replica can also persist a causally valid prefix while receiving the tail
-later. Use one `change()` if an intermediate version must not exist in history.
+later. Use one `change()` or `changeAt()` if an intermediate version must not
+exist in history.
 :::
 
 ## Load-time integrity checks
@@ -146,6 +155,11 @@ decoded from the change bytes; they are not duplicated in the sidecar.
 `changeRecords` also contains `amChangeBytes`, which an adapter may retain
 separately or recover later from the complete serialized document.
 
+`batch()` and `batchAt()` use this exact same sidecar and `StorageWrite` shape.
+The storage format does not record whether a batch began at current or
+historical heads; that fact is already represented by the Automerge dependency
+graph. Change exchange therefore needs no historical-batch variant.
+
 A conforming `commit()` must atomically enforce:
 
 - unique creation and existing-document updates;
@@ -211,5 +225,5 @@ your own boundary.
 The branded helpers are also not validators. `asAmChangeHash()` and
 `asDocumentLineage()` assert types without checking syntax or ownership.
 `asAmHeads()` additionally deduplicates and sorts strings, but it does not prove
-that those heads belong to a document. Operations such as `read()` and
-`changeAt()` ask Automerge to resolve them when membership matters.
+that those heads belong to a document. `changeAt()` and `batchAt()` explicitly
+check historical-head membership before invoking application callbacks.

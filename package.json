@@ -29,6 +29,7 @@
     "lint:rust": "cargo clippy --manifest-path crates/adamant-wasm/Cargo.toml --all-targets --all-features -- -D warnings",
     "example:basic": "bun run --silent build:js && bun examples/basic.ts",
     "example:batch": "bun run --silent build:js && bun examples/batch.ts",
+    "example:batch-at": "bun run --silent build:js && bun examples/batch-at.ts",
     "example:string-document": "bun run --silent build:js && bun examples/string-document.ts",
     "docs:dev": "ASTRO_TELEMETRY_DISABLED=1 astro --root docs dev",
     "docs:check": "ASTRO_TELEMETRY_DISABLED=1 astro --root docs check",

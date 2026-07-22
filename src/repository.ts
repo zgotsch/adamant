@@ -19,6 +19,7 @@ import {
   asDocumentLineage,
   type AmChangeHash,
   type AmHeads,
+  type BatchAtResult,
   type BatchChangeOptions,
   type BatchOptions,
   type BatchResult,
@@ -74,10 +75,35 @@ interface LoadedDocument<T extends DocumentData> {
   readonly lineage: DocumentLineage;
 }
 
-interface StagedChange<Metadata> {
+interface ResolvedStagedChange<Metadata> {
   readonly amChangeBytes: Uint8Array;
   readonly metadata: Metadata;
 }
+
+type StagedChange<Metadata> =
+  | {
+      readonly kind: "resolved";
+      readonly amChangeHash: AmChangeHash;
+      readonly amChangeBytes: Uint8Array;
+      readonly metadata: Metadata;
+    }
+  | {
+      readonly kind: "historical";
+      readonly amChangeHash: AmChangeHash;
+      readonly metadata: Metadata;
+    };
+
+type ChangeBatchOrigin =
+  | { readonly kind: "current" }
+  | { readonly kind: "historical"; readonly amBranchHeads: AmHeads };
+
+type ExecutedBatchResult<
+  T extends DocumentData,
+  Metadata,
+  Value,
+> = BatchResult<T, Metadata, Value> & {
+  readonly amBranchHeads?: AmHeads;
+};
 
 const standaloneGroup: ChangeGroup = { kind: "standalone" };
 
@@ -228,13 +254,21 @@ function persistedChange<Metadata>(
 class ChangeBatchSession<T extends DocumentData, Metadata> {
   #open = true;
   #amDoc: Automerge.Doc<T>;
+  #origin: ChangeBatchOrigin;
   readonly #documentId: DocumentId;
+  readonly #initialAmHeads: AmHeads;
   readonly #changes: StagedChange<Metadata>[] = [];
   readonly api: ChangeBatch<T, Metadata>;
 
-  constructor(documentId: DocumentId, amDoc: Automerge.Doc<T>) {
+  constructor(
+    documentId: DocumentId,
+    amDoc: Automerge.Doc<T>,
+    origin: ChangeBatchOrigin,
+  ) {
     this.#documentId = documentId;
     this.#amDoc = amDoc;
+    this.#initialAmHeads = asAmHeads(Automerge.getHeads(amDoc));
+    this.#origin = origin;
     this.api = Object.freeze({
       change: (
         metadata: Metadata,
@@ -255,49 +289,165 @@ class ChangeBatchSession<T extends DocumentData, Metadata> {
       });
     }
     const detachedMetadata = cloneMetadata(metadata);
-    const amHeadsBefore = asAmHeads(Automerge.getHeads(this.#amDoc));
     let callbackResult: unknown;
-    const updatedAmDoc = Automerge.change(
-      this.#amDoc,
-      automergeOptions(options),
-      (draft) => {
-        callbackResult = callback(draft);
-      },
-    );
-    rejectThenable(
-      callbackResult,
-      "Batch change callbacks must be synchronous",
-    );
-    this.#amDoc = updatedAmDoc;
-    const amHeads = asAmHeads(Automerge.getHeads(updatedAmDoc));
-    if (sameAmHeads(amHeads, amHeadsBefore)) return;
+    let amChangeHash: AmChangeHash;
+    let resolvedAmChangeBytes: Uint8Array | undefined;
 
-    const amChangeBytes = Automerge.getLastLocalChange(updatedAmDoc);
-    if (amChangeBytes === undefined) {
-      throw new StorageIntegrityError(
-        "Automerge advanced a batch without exposing its new local change",
-        { documentId: this.#documentId },
+    if (this.#origin.kind === "current") {
+      const amHeadsBefore = asAmHeads(Automerge.getHeads(this.#amDoc));
+      const updatedAmDoc = Automerge.change(
+        this.#amDoc,
+        automergeOptions(options),
+        (draft) => {
+          callbackResult = callback(draft);
+        },
       );
-    }
-    const amChangeHash = asAmChangeHash(Automerge.decodeChange(amChangeBytes).hash);
-    if (!amHeads.includes(amChangeHash)) {
-      throw new StorageIntegrityError(
-        `Batch change ${amChangeHash} is not a current Automerge head after it was staged`,
-        { documentId: this.#documentId, amChangeHash, amHeads },
+      rejectThenable(
+        callbackResult,
+        "Batch change callbacks must be synchronous",
       );
+      this.#amDoc = updatedAmDoc;
+      const amHeads = asAmHeads(Automerge.getHeads(updatedAmDoc));
+      if (sameAmHeads(amHeads, amHeadsBefore)) return;
+
+      const amChangeBytes = Automerge.getLastLocalChange(updatedAmDoc);
+      if (amChangeBytes === undefined) {
+        throw new StorageIntegrityError(
+          "Automerge advanced a batch without exposing its new local change",
+          { documentId: this.#documentId },
+        );
+      }
+      amChangeHash = asAmChangeHash(
+        Automerge.decodeChange(amChangeBytes).hash,
+      );
+      if (!amHeads.includes(amChangeHash)) {
+        throw new StorageIntegrityError(
+          `Batch change ${amChangeHash} is not a current Automerge head after it was staged`,
+          { documentId: this.#documentId, amChangeHash, amHeads },
+        );
+      }
+      resolvedAmChangeBytes = amChangeBytes.slice();
+    } else {
+      const amChangeAtResult = Automerge.changeAt(
+        this.#amDoc,
+        [...this.#origin.amBranchHeads],
+        automergeOptions(options),
+        (draft) => {
+          callbackResult = callback(draft);
+        },
+      );
+      rejectThenable(
+        callbackResult,
+        "Batch change callbacks must be synchronous",
+      );
+      this.#amDoc = amChangeAtResult.newDoc;
+      if (amChangeAtResult.newHeads === null) return;
+
+      const amBranchHeads = asAmHeads(amChangeAtResult.newHeads);
+      if (amBranchHeads.length !== 1) {
+        throw new StorageIntegrityError(
+          `Automerge historical batch step produced ${amBranchHeads.length} branch heads instead of one`,
+          { documentId: this.#documentId, amBranchHeads },
+        );
+      }
+      const nextAmChangeHash = amBranchHeads[0];
+      if (nextAmChangeHash === undefined) {
+        throw new StorageIntegrityError(
+          "Automerge historical batch advanced without a new branch head",
+          { documentId: this.#documentId },
+        );
+      }
+      amChangeHash = nextAmChangeHash;
+      this.#origin = { kind: "historical", amBranchHeads };
     }
-    this.#changes.push({
-      amChangeBytes: amChangeBytes.slice(),
-      metadata: detachedMetadata,
-    });
+
+    this.#changes.push(
+      resolvedAmChangeBytes === undefined
+        ? {
+            kind: "historical",
+            amChangeHash,
+            metadata: detachedMetadata,
+          }
+        : {
+            kind: "resolved",
+            amChangeHash,
+            amChangeBytes: resolvedAmChangeBytes,
+            metadata: detachedMetadata,
+          },
+    );
   }
 
   finish(): {
     readonly amDoc: Automerge.Doc<T>;
-    readonly changes: readonly StagedChange<Metadata>[];
+    readonly changes: readonly ResolvedStagedChange<Metadata>[];
+    readonly amBranchHeads?: AmHeads;
   } {
     this.#open = false;
-    return { amDoc: this.#amDoc, changes: [...this.#changes] };
+    if (this.#origin.kind === "current") {
+      const changes = this.#changes.map((change) => {
+        if (change.kind !== "resolved") {
+          throw new StorageIntegrityError(
+            `Current batch change ${change.amChangeHash} was not resolved when staged`,
+            {
+              documentId: this.#documentId,
+              amChangeHash: change.amChangeHash,
+            },
+          );
+        }
+        return {
+          amChangeBytes: change.amChangeBytes.slice(),
+          metadata: change.metadata,
+        };
+      });
+      return { amDoc: this.#amDoc, changes };
+    }
+
+    const amChangeBytesByHash = new Map<AmChangeHash, Uint8Array>();
+    for (const amChangeBytes of Automerge.getChangesSince(
+      this.#amDoc,
+      [...this.#initialAmHeads],
+    )) {
+      amChangeBytesByHash.set(
+        asAmChangeHash(Automerge.decodeChange(amChangeBytes).hash),
+        amChangeBytes,
+      );
+    }
+    if (amChangeBytesByHash.size !== this.#changes.length) {
+      throw new StorageIntegrityError(
+        `Automerge batch produced ${amChangeBytesByHash.size} changes for ${this.#changes.length} staged steps`,
+        { documentId: this.#documentId },
+      );
+    }
+    const changes = this.#changes.map((change) => {
+      if (change.kind !== "historical") {
+        throw new StorageIntegrityError(
+          `Historical batch change ${change.amChangeHash} was unexpectedly resolved as a current change`,
+          {
+            documentId: this.#documentId,
+            amChangeHash: change.amChangeHash,
+          },
+        );
+      }
+      const amChangeBytes = amChangeBytesByHash.get(change.amChangeHash);
+      if (amChangeBytes === undefined) {
+        throw new StorageIntegrityError(
+          `Automerge did not retain staged batch change ${change.amChangeHash}`,
+          {
+            documentId: this.#documentId,
+            amChangeHash: change.amChangeHash,
+          },
+        );
+      }
+      return {
+        amChangeBytes: amChangeBytes.slice(),
+        metadata: change.metadata,
+      };
+    });
+    return {
+      amDoc: this.#amDoc,
+      changes,
+      amBranchHeads: this.#origin.amBranchHeads,
+    };
   }
 
   close(): void {
@@ -364,6 +514,45 @@ function assertAmExpectedHeads(
       documentId,
       amExpectedHeads,
       amActualHeads,
+    );
+  }
+}
+
+type HistoricalMutation = "changeAt" | "batchAt";
+
+function normalizeAmBaseHeads(
+  documentId: DocumentId,
+  operation: HistoricalMutation,
+  amBaseHeads: AmHeads,
+): AmHeads {
+  const normalizedAmBaseHeads = asAmHeads(amBaseHeads);
+  if (normalizedAmBaseHeads.length === 0) {
+    throw new AdamantError(
+      "INVALID_BASE_HEADS",
+      `${operation} requires at least one base head`,
+      { documentId },
+    );
+  }
+  return normalizedAmBaseHeads;
+}
+
+function assertAmBaseHeadsInDocument<T extends DocumentData>(
+  documentId: DocumentId,
+  operation: HistoricalMutation,
+  amDoc: Automerge.Doc<T>,
+  amBaseHeads: AmHeads,
+): void {
+  try {
+    if (!Automerge.hasHeads(amDoc, [...amBaseHeads])) {
+      throw new Error("The requested Automerge heads are missing");
+    }
+    Automerge.view(amDoc, [...amBaseHeads]);
+  } catch (cause) {
+    throw new AdamantError(
+      "INVALID_BASE_HEADS",
+      `The requested ${operation} heads are not in this document`,
+      { documentId, amBaseHeads },
+      { cause },
     );
   }
 }
@@ -485,7 +674,103 @@ export class AdamantDocument<T extends DocumentData, Metadata> {
   ): Promise<BatchResult<T, Metadata, Result>> {
     const loaded = await this.#load();
     assertAmExpectedHeads(this.id, options.amExpectedHeads, loaded.amHeads);
-    const session = new ChangeBatchSession<T, Metadata>(this.id, loaded.amDoc);
+    return this.#runBatch(loaded, callback, { kind: "current" });
+  }
+
+  /**
+   * Commit a linear batch whose first change starts at `amBaseHeads`.
+   *
+   * The committed snapshot retains the document's newer history, while
+   * `amBranchHeads` selects the historical branch alone.
+   *
+   * @example
+   * const result = await document.batchAt(amBaseHeads, (batch) => {
+   *   batch.change(metadata, mutate);
+   * });
+   * if (result.kind === "committed") {
+   *   await document.read({ amHeads: result.amBranchHeads });
+   * }
+   */
+  async batchAt<Result>(
+    amBaseHeads: AmHeads,
+    callback: (batch: ChangeBatch<T, Metadata>) => Result,
+    options: BatchOptions = {},
+  ): Promise<BatchAtResult<T, Metadata, Result>> {
+    const normalizedAmBaseHeads = normalizeAmBaseHeads(
+      this.id,
+      "batchAt",
+      amBaseHeads,
+    );
+    const loaded = await this.#load();
+    assertAmExpectedHeads(this.id, options.amExpectedHeads, loaded.amHeads);
+    assertAmBaseHeadsInDocument(
+      this.id,
+      "batchAt",
+      loaded.amDoc,
+      normalizedAmBaseHeads,
+    );
+
+    const result = await this.#runBatch(loaded, callback, {
+      kind: "historical",
+      amBranchHeads: normalizedAmBaseHeads,
+    });
+    if (result.kind === "noop") return result;
+    if (result.amBranchHeads === undefined) {
+      throw new StorageIntegrityError(
+        "A committed historical batch did not expose its branch heads",
+        { documentId: this.id, batchId: result.batch.id },
+      );
+    }
+    return { ...result, amBranchHeads: result.amBranchHeads };
+  }
+
+  async changeAt(
+    amBaseHeads: AmHeads,
+    metadata: Metadata,
+    callback: Automerge.ChangeFn<T>,
+    options: ChangeOptions = {},
+  ): Promise<MutationResult<T, Metadata>> {
+    const normalizedAmBaseHeads = normalizeAmBaseHeads(
+      this.id,
+      "changeAt",
+      amBaseHeads,
+    );
+    const loaded = await this.#load();
+    assertAmExpectedHeads(this.id, options.amExpectedHeads, loaded.amHeads);
+    const detachedMetadata = cloneMetadata(metadata);
+
+    assertAmBaseHeadsInDocument(
+      this.id,
+      "changeAt",
+      loaded.amDoc,
+      normalizedAmBaseHeads,
+    );
+    const amChangeAtResult = Automerge.changeAt(
+      loaded.amDoc,
+      [...normalizedAmBaseHeads],
+      automergeOptions(options),
+      callback,
+    );
+    return this.#persistMutation(
+      loaded,
+      amChangeAtResult.newDoc,
+      detachedMetadata,
+      amChangeAtResult.newHeads === null
+        ? undefined
+        : asAmHeads(amChangeAtResult.newHeads),
+    );
+  }
+
+  async #runBatch<Result>(
+    loaded: LoadedDocument<T>,
+    callback: (batch: ChangeBatch<T, Metadata>) => Result,
+    origin: ChangeBatchOrigin,
+  ): Promise<ExecutedBatchResult<T, Metadata, Result>> {
+    const session = new ChangeBatchSession<T, Metadata>(
+      this.id,
+      loaded.amDoc,
+      origin,
+    );
 
     let value: Result;
     try {
@@ -542,51 +827,10 @@ export class AdamantDocument<T extends DocumentData, Metadata> {
       value,
       snapshot: currentSnapshot(staged.amDoc),
       changes: [first, ...infos.slice(1)],
+      ...(staged.amBranchHeads === undefined
+        ? {}
+        : { amBranchHeads: staged.amBranchHeads }),
     };
-  }
-
-  async changeAt(
-    amBaseHeads: AmHeads,
-    metadata: Metadata,
-    callback: Automerge.ChangeFn<T>,
-    options: ChangeOptions = {},
-  ): Promise<MutationResult<T, Metadata>> {
-    const normalizedAmBaseHeads = asAmHeads(amBaseHeads);
-    if (normalizedAmBaseHeads.length === 0) {
-      throw new AdamantError(
-        "INVALID_BASE_HEADS",
-        "changeAt requires at least one base head",
-        { documentId: this.id },
-      );
-    }
-    const loaded = await this.#load();
-    assertAmExpectedHeads(this.id, options.amExpectedHeads, loaded.amHeads);
-    const detachedMetadata = cloneMetadata(metadata);
-
-    try {
-      Automerge.view(loaded.amDoc, [...normalizedAmBaseHeads]);
-    } catch (cause) {
-      throw new AdamantError(
-        "INVALID_BASE_HEADS",
-        "The requested changeAt heads are not in this document",
-        { documentId: this.id, amBaseHeads: normalizedAmBaseHeads },
-        { cause },
-      );
-    }
-    const amChangeAtResult = Automerge.changeAt(
-      loaded.amDoc,
-      [...normalizedAmBaseHeads],
-      automergeOptions(options),
-      callback,
-    );
-    return this.#persistMutation(
-      loaded,
-      amChangeAtResult.newDoc,
-      detachedMetadata,
-      amChangeAtResult.newHeads === null
-        ? undefined
-        : asAmHeads(amChangeAtResult.newHeads),
-    );
   }
 
   async diff(

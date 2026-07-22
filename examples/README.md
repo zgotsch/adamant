@@ -28,8 +28,27 @@ addressable state after the first change, and the final document.
 A batch is not a transaction over history. Its one storage write publishes the
 final document and sidecars atomically, but each step remains historically
 addressable and an incremental replica may temporarily store a causal prefix.
-It also cannot span documents, branch from historical heads, run asynchronous
-work, validate domain invariants, or retry callbacks automatically.
+It also cannot span documents, run asynchronous work, validate domain
+invariants, or retry callbacks automatically.
+
+## Historical batch
+
+Run the historical batch example from the repository root:
+
+```sh
+bun run example:batch-at
+```
+
+[`batch-at.ts`](./batch-at.ts) starts two attributed changes from an earlier
+head set. Each non-noop step extends the preceding branch step. It prints both
+the branch-only view selected by the committed result's `amBranchHeads` and
+the combined persisted view, which still contains newer mainline work.
+
+`amExpectedHeads` guards the complete current stored version; it is separate
+from the historical `amBaseHeads`. An all-noop historical batch creates no
+branch and performs no write. A committed historical batch uses the same
+sidecars, atomic storage commit, and observable intermediate history as an
+ordinary batch.
 
 ## String document
 

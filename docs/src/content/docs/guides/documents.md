@@ -64,7 +64,7 @@ console.log(amHistoricalSnapshot.value.name);
 ```
 
 Treat `snapshot.value` as immutable. All durable edits belong inside
-`change()`, `batch()`, or `changeAt()` callbacks.
+`change()`, `batch()`, `changeAt()`, or `batchAt()` callbacks.
 
 ## Commit one logical change
 
@@ -185,10 +185,10 @@ Batch membership is durable Adamant sidecar data. Each committed change stores
 Adamant change exchange—not raw Automerge sync—when grouping must travel.
 
 :::caution[Batch is deliberately narrow]
-A batch operates on one document at its current heads. The outer callback and
-every change callback must be synchronous. There is no batch `changeAt`,
-cross-document transaction, validation hook, plan/commit lifecycle, or
-automatic retry.
+A batch operates on one document. `batch()` starts at its current heads;
+`batchAt()` starts at explicit historical heads. The outer callback and every
+change callback must be synchronous. There is no cross-document transaction,
+validation hook, plan/commit lifecycle, or automatic retry.
 :::
 
 :::note[The builder is a runtime boundary]
@@ -198,8 +198,8 @@ document, staged records, `finish()`, and `close()` remain behind JavaScript
 invalid as soon as the outer callback exits.
 
 The current implementation allocates one facade object and one closure per
-`batch()` call and uses no `Proxy` or per-property interception. Each step still
-performs the normal Automerge change work.
+`batch()` or `batchAt()` call and uses no `Proxy` or per-property interception.
+Each step still performs the normal Automerge change work.
 :::
 
 `amExpectedHeads` belongs to the outer batch because compare-and-swap protects
@@ -208,6 +208,62 @@ When storage CAS fails, Adamant discards the whole batch and does not rerun any
 callback. Adamant cannot roll back external effects already performed by those
 callbacks, which is another reason they should stay deterministic and
 side-effect-light.
+
+## Commit an ordered batch from history
+
+Use `batchAt()` when several attributed changes should form one linear branch
+from an earlier version:
+
+```ts
+const amHistoricalBaseHeads = amSavedVersion;
+const amExpectedCurrentHeads = (await project.read()).amHeads;
+
+const amHistoricalBatchResult = await project.batchAt(
+  amHistoricalBaseHeads,
+  (batch) => {
+    batch.change(
+      { authorId: "editor-4", intent: "Draft a historical proposal" },
+      (draft) => {
+        draft.summary = "Propose a revised launch.";
+      },
+    );
+    batch.change(
+      { authorId: "reviewer-2", intent: "Approve the proposal" },
+      (draft) => {
+        draft.reviewers.push("reviewer-2");
+      },
+    );
+  },
+  { amExpectedHeads: amExpectedCurrentHeads },
+);
+
+if (amHistoricalBatchResult.kind === "committed") {
+  const amBranchOnlySnapshot = await project.read({
+    amHeads: amHistoricalBatchResult.amBranchHeads,
+  });
+
+  console.log(amBranchOnlySnapshot.value); // historical branch only
+  console.log(amHistoricalBatchResult.snapshot.value); // combined current view
+}
+```
+
+The first non-noop step depends on `amHistoricalBaseHeads`; each later non-noop
+step depends on the previous branch step, not on the original base or the
+current branch. `amBranchHeads` is required on a committed result and selects
+the final historical branch alone. The returned `snapshot` is the combined
+persisted document, so it also preserves changes made after the historical
+base.
+
+The optional `amExpectedHeads` does not name the historical base. It must match
+the complete current stored heads and rejects a stale caller plan before the
+outer callback runs. Adamant then commits from those loaded current heads using
+the same storage CAS as `batch()`.
+
+An all-noop historical batch returns the callback value, current snapshot, and
+`changes: []`. It has no `batch` or `amBranchHeads`, creates no branch, and does
+not write. A committed historical batch uses the same durable group sidecars
+and one atomic storage publication as an ordinary batch; every intermediate
+step still exists as observable Automerge history.
 
 For the exact checks performed during construction, import, load, and storage
 commit, see [Validation and trust boundaries](/guides/validation/).

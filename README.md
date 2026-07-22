@@ -142,7 +142,9 @@ One call to `change` or `changeAt` produces either:
 
 This distinction prevents sidecars that do not correspond to an actual
 Automerge change. `changeAt` requires a non-empty base so every branch retains
-the document's single creation root.
+the document's single creation root. Every base hash must already exist in the
+loaded document. Adamant validates that membership before the callback, and
+reports base-validation failures as `INVALID_BASE_HEADS`.
 
 Public names beginning with `am` are Automerge-owned facts: for example,
 `amHeads`, `amChangeHash`, `amActorId`, `amDependencies`, and
@@ -199,10 +201,10 @@ and final size. That `group` value is durable sidecar data keyed by
 The generated batch ID correlates changes; it is not a caller-supplied
 idempotency key and does not create another history layer or a general
 transaction manager. `batch()` starts at the current heads. `batchAt()` starts
-at an explicit, non-empty historical head set while preserving the newer
-current history. Callbacks must be synchronous. Adamant does not provide
-cross-document transactions, planning, validation hooks, or automatic callback
-retries.
+at an explicit, non-empty document-local head set—usually a historical
+version—while preserving newer current history. Callbacks must be synchronous.
+Adamant does not provide cross-document transactions, planning, validation
+hooks, or automatic callback retries.
 
 The single storage write is atomic, but the batch is not indivisible history.
 After commit, every step can be read by its own `amChangeHash`; an incremental
@@ -245,10 +247,23 @@ stored heads and rejects a stale plan before callbacks run. The committed
 `snapshot` preserves both the new branch and work newer than the base, while
 the required `amBranchHeads` selects the branch by itself.
 
+The supplied base must already be present in the document's local history.
+Current heads are accepted as a degenerate historical base, but a missing hash
+rejects the call before the callback runs.
+
+Storage publication is still guarded by the complete current heads Adamant
+loaded, not by the historical base. If the base is `{H0}`, current storage is
+`{H1}`, and another writer advances storage to `{H2}` while the callback runs,
+the adapter rejects the whole batch—even for an unrelated edit. Adamant does
+not retry the callback or automatically merge that write.
+
 An all-noop `batchAt()` creates no batch ID or branch, performs no write, and
 returns the unchanged current snapshot. A committed historical batch has the
 same durable `group` sidecars and one atomic storage publication as `batch()`;
-its intermediate Automerge versions remain addressable and exchangeable.
+its intermediate Automerge versions remain addressable and exchangeable. The
+historical path is a little more expensive than a current-head batch because
+Adamant has to build and recover the branch from historical heads before it can
+persist the final change set.
 
 ## Storage contract
 
@@ -348,7 +363,11 @@ twice.
 
 Each repository instance gets a random Automerge actor ID by default. If an
 application supplies `amActorId`, it must not use that ID concurrently in multiple
-processes: Automerge requires each actor's changes to be sequential.
+processes: Automerge requires each actor's changes to be sequential. A
+historical base that would fork that sequence can make Automerge derive a
+scoped actor ID for the new branch, so treat `amActorId` as a raw Automerge
+identity rather than application identity. Put authenticated users and services
+in application metadata instead.
 
 ## Development
 

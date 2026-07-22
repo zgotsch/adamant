@@ -22,7 +22,8 @@ If the callback creates no Automerge operations, Adamant returns `kind: "noop"`
 and does not manufacture a sidecar.
 
 `batch()` repeats the change-building portion against one private working
-document at current heads; `batchAt()` does so from explicit historical heads.
+document at current heads; `batchAt()` does so from an explicit non-empty base
+head set, which may be current or historical.
 Both cross the storage boundary once. Each non-noop step remains a distinct
 Automerge change with its own metadata; the final document bytes and every
 sidecar become visible atomically. Those step changes remain separate
@@ -108,8 +109,9 @@ History is a directed acyclic graph, so a version is a **set of heads**, not an 
 - `batch()` creates an ordered chain of changes from the current version and
   stores the chain in one commit.
 - `read({ amHeads })` opens an immutable historical view.
-- `changeAt(amBaseHeads, ...)` starts a new change from history while retaining newer work.
-- `batchAt(amBaseHeads, ...)` starts an ordered chain from history; each step
+- `changeAt(amBaseHeads, ...)` starts a new change from current or historical
+  document heads while retaining newer work.
+- `batchAt(amBaseHeads, ...)` starts an ordered chain from those heads; each step
   extends the preceding branch step while the persisted snapshot retains newer
   work.
 - A current snapshot can have multiple heads when concurrent branches have merged without collapsing to a single new change.
@@ -177,5 +179,10 @@ does not erase the intermediate Automerge versions or hide its branch.
 The library boundary stays small: versioned documents in, durable changes and exact visible provenance out.
 
 :::caution[Actor IDs are serial writer identities]
-Each repository gets a random actor ID by default. If you supply `amActorId`, never use it concurrently in multiple processes. Automerge requires each actor's changes to be sequential.
+Each repository gets a random actor ID by default. If you supply `amActorId`,
+never use it concurrently in multiple processes. Automerge requires each
+actor's changes to be sequential. A historical base that would fork the
+configured actor's sequence may cause Automerge to derive a scoped actor ID, so
+`ChangeInfo.amActorId` is an Automerge fact, not an application principal.
+Store authenticated identity in metadata.
 :::

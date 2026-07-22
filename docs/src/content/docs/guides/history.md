@@ -21,6 +21,27 @@ const amApprovedSnapshot = await document.read({
 
 Head sets are lightweight version pointers. Store them when your domain needs named states such as “generated,” “approved,” or “published.”
 
+## Use precise head terminology
+
+“Unreachable head” is usually the wrong term for an old Adamant version. In a
+complete Automerge document, historical changes remain in the graph and are
+reachable by following dependencies backward from a current head.
+
+| Term | Meaning |
+| --- | --- |
+| Current heads | The complete set of maximal changes in the stored document. There may be more than one when branches coexist. |
+| Historical head set | Any document-local version pointer different from the complete current head set. Its members may be non-maximal changes, or a subset of a multi-head current frontier. |
+| Missing heads | Hashes not present in this locally stored document—for example unsynchronized history, hashes from another document, or arbitrary input. |
+
+`changeAt()` and `batchAt()` accept current or historical heads, and they also
+accept a set of known heads from multiple branches when Automerge can
+materialize their combined view. They reject an empty set or any missing hash
+before invoking the mutation callback, and base-validation failures use
+`INVALID_BASE_HEADS`. No document or sidecar write occurs. If several inputs
+are invalid, an earlier expected-head, metadata, load, or storage-integrity
+check may surface first. Import or synchronize genuinely missing history
+before retrying.
+
 ## Diff two versions
 
 ```ts
@@ -110,7 +131,21 @@ if (
 
 `amBranchHeads` identifies the historical branch after its new change.
 `snapshot` is the persisted current document, which also retains changes made
-after `amGeneratedHeads`.
+after `amGeneratedHeads`. The callback sees the selected historical view, not
+those newer changes. If both branches directly assign the same scalar
+property, the combined snapshot uses Automerge's deterministic visible winner
+and retains the other candidate as a conflict; read at `amBranchHeads` to
+inspect the proposal alone.
+
+`changeAt()` also accepts the current heads as a degenerate historical base, so
+its history and persisted snapshot behave like a normal current write. A
+committed result still includes `amBranchHeads` because the caller used
+`changeAt()`. If any requested base hash is missing from the loaded document,
+Adamant rejects the call before the callback runs.
+
+If the callback is a noop, `changeAt()` creates no branch or sidecar, performs
+no storage write, and returns `kind: "noop"` with the unchanged current
+snapshot and no `amBranchHeads`.
 
 ## Build a linear batch from history
 
@@ -143,18 +178,45 @@ several sibling changes from the original base. A committed result always
 includes `amBranchHeads` for the branch-only view. Its `snapshot` is the
 combined current view and preserves work newer than the base.
 
+Because the batch is linear, `amBranchHeads` currently contains exactly the
+final non-noop step's hash. Adamant still exposes the value as `AmHeads` so all
+version pointers use the same set-shaped type.
+
+`amExpectedHeads` is separate from `amBaseHeads`. The precondition must match
+the complete current stored heads, while the base selects the historical view to
+edit. The final storage CAS still compares against the complete current heads
+Adamant loaded, not the historical base.
+
+This historical path is slightly more expensive than `batch()`: every non-noop
+step uses Automerge's historical-change path, and Adamant recovers the complete
+new branch change set after the callback. Ordinary `batch()` can retain each
+new change's bytes as it is staged. Benchmark large documents and long batches
+for your workload.
+
 If every step is a noop, no branch is created: the result contains the current
 snapshot and `changes: []`, without a batch ID or `amBranchHeads`.
 
 :::caution[The base cannot be empty]
 `changeAt()` and `batchAt()` require at least one base head from the same
-document. This preserves the document's single creation root and rejects
-unrelated history.
+document. Missing hashes are rejected before callbacks run. This preserves the
+document's single creation root and rejects history missing from the loaded
+document.
 :::
 
 ## Use optimistic preconditions
 
-Every update is persisted with storage-level compare-and-swap against the heads Adamant loaded. `amExpectedHeads` adds an earlier application precondition:
+Historical mutations involve four distinct head roles:
+
+| Value | Responsibility |
+| --- | --- |
+| `amBaseHeads` | Selects the historical view edited by `changeAt()` or `batchAt()` and becomes the first new change's causal base. |
+| Caller `amExpectedHeads` | Optional early stale-plan check against the complete current stored heads before callbacks run. |
+| Loaded current heads | Internal mandatory storage CAS precondition protecting the document while callbacks run. |
+| Result `amBranchHeads` | Selects only the newly created historical branch after a committed mutation. |
+
+Every update is persisted with storage-level compare-and-swap against the
+complete current head set Adamant loaded. `amExpectedHeads` adds an earlier
+application precondition:
 
 ```ts
 const amPlannedFromHeads = (await document.read()).amHeads;
@@ -166,7 +228,37 @@ await document.change(
 );
 ```
 
-If the stored version is already different, Adamant throws `ConcurrentWriteError` before running `mutate`. If another process wins after the callback starts, the adapter's atomic commit rejects the stale write.
+If the stored version is already different, Adamant throws
+`ConcurrentWriteError` before running `mutate`. If another process wins after
+the callback starts, the adapter's atomic commit rejects the stale write.
+
+For example, suppose `H0` is historical and `H1` is current when Adamant loads
+the document:
+
+```text
+H0 ── H1          current stored history
+ \
+  B1              branch created from H0
+```
+
+The intended result has current heads `{H1, B1}`. Storage receives the
+instruction “publish this only if the stored heads are still exactly `{H1}`.”
+It does **not** compare storage with `H0`, because `H0` is deliberately
+historical.
+
+If another writer creates `H2` before the commit, storage is now at `{H2}` and
+rejects the write:
+
+```text
+H0 ── H1 ── H2
+ \
+  B1
+```
+
+This rejection applies even when `H2` changed an unrelated field. The
+document-wide CAS favors simple lost-write protection over automatically
+merging or retrying application callbacks. Head sets are compared as sets, so
+the same rule covers documents that already have multiple current heads.
 
 For `batch()` and `batchAt()`, the optional `amExpectedHeads` check happens once
 before the outer callback. It always describes the complete current stored
@@ -174,7 +266,10 @@ heads. For `batchAt()`, it is distinct from the historical `amBaseHeads` that
 select the version to edit. The adapter performs one final CAS from the
 originally loaded current heads to the batch's combined final heads.
 
-Adamant does not retry mutation callbacks. A callback may perform work that is unsafe to execute twice, and rebuilding a stale plan is an application decision. Catch the error, re-read, and deliberately construct the next attempt.
+Adamant does not retry mutation callbacks. A callback may perform work that is
+unsafe to execute twice, and rebuilding a stale plan is an application
+decision. Catch the error, re-read, and deliberately construct the next
+attempt.
 
 ## Understand conflicts
 
@@ -191,4 +286,18 @@ const repository = createAdamant<Metadata>({
 });
 ```
 
-By default, each repository gets a random actor ID. A supplied ID may be stable, but it must identify one serial writer. Never share it across concurrently running processes; Automerge requires an actor's sequence to remain linear.
+By default, each repository gets a random actor ID. A supplied ID may be stable,
+but it must identify one serial writer. Never share it across concurrently
+running processes; Automerge requires an actor's sequence to remain linear.
+
+When a historical base would fork the configured actor's own sequence,
+Automerge isolates the branch under a derived, scoped actor ID. Consequently,
+`ChangeInfo.amActorId` for `changeAt()` or historical `batchAt()` may not equal
+the repository's configured `amActorId`. If derivation occurs, steps in one
+historical batch use the same derived actor with sequential `amActorSequence`
+values. If the base already contains that actor's latest change, Automerge can
+continue using the configured ID.
+
+Treat both configured and derived actor IDs as raw Automerge identities. Put
+authenticated users, services, and business authors in application `metadata`;
+do not derive authorization from `amActorId`.

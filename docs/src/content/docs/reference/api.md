@@ -47,7 +47,9 @@ interface AdamantOptions<Metadata> {
 `Metadata` is the application-defined sidecar attached to every committed
 change. Values must be structured-cloneable. A repository gets a random
 Automerge actor ID by default; a supplied `amActorId` must belong to one serial
-writer and must not be shared by concurrent processes.
+writer and must not be shared by concurrent processes. Automerge may derive a
+scoped actor ID when a historical base would fork the configured actor's own
+sequence, so application identity belongs in `Metadata`, not in `amActorId`.
 
 ```ts
 type ChangeMetadata = {
@@ -87,8 +89,8 @@ mutable in-process copy.
 | `read` | `(options?: ReadOptions) => Promise<Snapshot<T>>` | Reads the current snapshot, or the immutable view at `options.amHeads`. |
 | `change` | `(metadata, callback, options?) => Promise<MutationResult<T, Metadata>>` | Applies one change to the current document. |
 | `batch` | `(callback, options?) => Promise<BatchResult<T, Metadata, Result>>` | Applies ordered, separately attributed changes to the current document and persists them together. |
-| `changeAt` | `(amBaseHeads, metadata, callback, options?) => Promise<MutationResult<T, Metadata>>` | Applies one change from a non-empty historical head set while preserving current history. |
-| `batchAt` | `(amBaseHeads, callback, options?) => Promise<BatchAtResult<T, Metadata, Result>>` | Applies a linear batch from a non-empty historical head set while preserving current history. |
+| `changeAt` | `(amBaseHeads, metadata, callback, options?) => Promise<MutationResult<T, Metadata>>` | Applies one change from a non-empty, document-local head set while preserving current history. Missing heads are rejected before the callback runs; passing current heads produces normal current-write history while retaining the `changeAt` result shape. |
+| `batchAt` | `(amBaseHeads, callback, options?) => Promise<BatchAtResult<T, Metadata, Result>>` | Applies a linear batch from a non-empty, document-local head set while preserving current history. Missing heads are rejected before the callback runs; passing current heads uses the current frontier as the base. |
 | `diff` | `(amFromHeads, options?: DiffOptions) => Promise<readonly Automerge.Patch[]>` | Returns Automerge patches from `amFromHeads` to `options.amToHeads`, or to current heads when `amToHeads` is omitted. |
 | `blameAll` | `(options?: BlameAllOptions) => Promise<BlameAllResult<Metadata>>` | Computes visible-value and text-span provenance at current or historical heads. |
 | `exportChanges` | `(options?: ExportChangesOptions) => Promise<ChangeBundle<Metadata>>` | Exports raw changes and their sidecars, optionally only after `amSinceHeads`. |
@@ -128,6 +130,11 @@ const amPatches = await document.diff(amSavedHeads, {
   amToHeads: amCurrentSnapshot.amHeads,
 });
 ```
+
+The branded `AmHeads` type does not prove that hashes belong to this document.
+Historical mutation bases are checked explicitly, but `read()` and `diff()`
+currently pass their head inputs through to Automerge. Supply known document
+heads; see [Validation and trust boundaries](/guides/validation/#deliberately-outside-the-boundary).
 
 ### Changing
 
@@ -173,7 +180,9 @@ type MutationResult<T extends DocumentData, Metadata> =
 A callback that makes no change returns `kind: "noop"`; Adamant writes neither
 the document nor its supplied metadata. A committed historical `changeAt`
 result also reports `amBranchHeads`, the heads of the new branch. Its `snapshot`
-contains the complete current document and may contain other concurrent heads.
+contains the complete persisted document and may contain other current heads.
+When old and newer branches directly compete, the combined snapshot retains an
+Automerge conflict; read at `amBranchHeads` for the branch-only view.
 
 ### Batching
 
@@ -290,13 +299,19 @@ if (amHistoricalBatchResult.kind === "committed") {
 The first non-noop step depends on `amBaseHeads`; every later non-noop step
 depends on the preceding branch step. The committed `snapshot` is the complete
 persisted document, including history that was already newer than the base.
-Its required `amBranchHeads` selects the new branch alone.
+Its required `amBranchHeads` selects the new branch alone. The linear
+implementation currently returns a one-element set containing the final
+non-noop step hash; the public type remains `AmHeads` so every version pointer
+has the same shape.
 
 `amBaseHeads` and `amExpectedHeads` are deliberately separate. The base selects
 the version edited by the batch. The optional precondition must equal the
 complete current stored heads and is checked before the outer callback. The
 storage update still compares against the current heads Adamant originally
-loaded.
+loaded. Empty or missing base heads are invalid and are rejected before the
+outer callback; base-validation failures use `INVALID_BASE_HEADS`, although a
+stale `amExpectedHeads` check can fail first. Current heads are accepted as a
+degenerate base.
 
 An all-noop `batchAt()` returns the outer callback value, current snapshot, and
 `changes: []`; it has neither `batch` nor `amBranchHeads`, creates no branch,
@@ -363,6 +378,15 @@ The seven `am*` fields above are decoded from the Automerge change header.
 Batch membership lives in `StoredChangeSidecar.group`; it is not embedded in
 the Automerge bytes.
 
+Historical isolation can produce a derived, scoped Automerge actor ID when the
+selected base would fork the configured actor's own sequence.
+`ChangeInfo.amActorId` can therefore differ from the repository's configured
+`amActorId`. If derivation occurs, steps in one historical batch use the same
+derived actor and sequential `amActorSequence` values; a base containing the
+configured actor's latest change can continue with that configured ID. Treat
+both forms as raw Automerge identities, not application identities or
+authorization principals.
+
 ## Change exchange
 
 Raw Automerge sync does not carry Adamant metadata. Use these types and
@@ -386,6 +410,10 @@ interface ExportChangesOptions {
   readonly amSinceHeads?: AmHeads;
 }
 ```
+
+`amSinceHeads` is an Automerge replication cursor, not a validated Adamant
+version pointer. Supply heads known to come from this document; missing hashes
+are currently passed through to Automerge.
 
 `documentId` routes the bundle. The random, stable `lineage` prevents a bundle
 from a different document history with the same application ID from being

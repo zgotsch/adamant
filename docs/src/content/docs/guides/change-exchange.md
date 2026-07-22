@@ -71,8 +71,11 @@ members are already stored locally.
 Historical batches use the same bundle shape and validation rules as current
 batches. Their branch origin is already encoded in each Automerge change's
 dependencies; neither `PersistedChange` nor `ChangeGroup` gains a `batchAt`
-marker. A partial causal prefix of a historical batch is therefore valid under
-the same rules.
+marker. Those dependencies identify the causal base, but they do not prove
+that the caller invoked `batchAt()` or whether that base was current when the
+change was created. If “historical proposal” or similar intent matters to your
+audit model, record it explicitly in application metadata. A partial causal
+prefix of a historical batch remains valid under the same rules.
 
 ## Transport bytes explicitly
 

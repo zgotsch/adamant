@@ -186,9 +186,10 @@ Adamant change exchange—not raw Automerge sync—when grouping must travel.
 
 :::caution[Batch is deliberately narrow]
 A batch operates on one document. `batch()` starts at its current heads;
-`batchAt()` starts at explicit historical heads. The outer callback and every
-change callback must be synchronous. There is no cross-document transaction,
-validation hook, plan/commit lifecycle, or automatic retry.
+`batchAt()` starts at an explicit non-empty, document-local head set, usually a
+historical version. The outer callback and every change callback must be
+synchronous. There is no cross-document transaction, validation hook,
+plan/commit lifecycle, or automatic retry.
 :::
 
 :::note[The builder is a runtime boundary]
@@ -253,6 +254,10 @@ current branch. `amBranchHeads` is required on a committed result and selects
 the final historical branch alone. The returned `snapshot` is the combined
 persisted document, so it also preserves changes made after the historical
 base.
+
+`amHistoricalBaseHeads` must already exist in the loaded document history. A
+missing head rejects the call before the outer callback runs. Supplying the
+current heads is allowed and behaves like a degenerate historical base.
 
 The optional `amExpectedHeads` does not name the historical base. It must match
 the complete current stored heads and rejects a stale caller plan before the

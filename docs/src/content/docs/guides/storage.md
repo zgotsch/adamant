@@ -73,6 +73,12 @@ current document, including history newer than its base, using CAS against the
 current heads Adamant loaded. The Automerge dependencies identify its branch;
 the sidecars use the same batch ID, index, and size as `batch()`.
 
+For example, if `batchAt()` branches from historical `{H0}` after loading
+current `{H1}`, the update's `amExpectedHeads` is `{H1}`, not `{H0}`. A
+concurrent advance to `{H2}` rejects the entire publication even if it touched
+an unrelated field. Adamant does not retry or automatically merge the batch.
+See the [complete head-role timeline](/guides/history/#use-optimistic-preconditions).
+
 :::danger[Sidecars and document bytes are one storage transaction]
 Persisting them separately creates changes that cannot be audited or sidecars
 that name history users can never read. Atomicity is part of Adamant's

@@ -28,10 +28,20 @@ Before or while constructing local changes, Adamant enforces:
 - optional `amExpectedHeads` match the loaded heads as a set before the
   mutation callback runs;
 - `changeAt()` and `batchAt()` receive a non-empty head set whose hashes are
-  present in this document and which Automerge can view;
+  present in this document and which Automerge can view; missing hashes fail
+  before the callback runs, while the current heads are accepted as a
+  degenerate historical base;
 - every committed `change()` or `changeAt()` exposes exactly one new local
   Automerge change; and
 - a no-op produces no document or sidecar write.
+
+Validation order matters only when a call has several invalid inputs. An empty
+base fails before loading. After loading, both historical mutations check
+`amExpectedHeads`; `changeAt()` then clones metadata before checking base-head
+membership, while `batchAt()` checks membership before its outer callback.
+Consequently, a stale precondition—or invalid `changeAt()` metadata—can surface
+before a simultaneously missing base. Do not use multi-error precedence as
+application control flow.
 
 Metadata is cloned before a change callback. In a batch, every step's metadata
 is cloned before that step runs—even when its edit would ultimately be a no-op.
@@ -157,8 +167,10 @@ separately or recover later from the complete serialized document.
 
 `batch()` and `batchAt()` use this exact same sidecar and `StorageWrite` shape.
 The storage format does not record whether a batch began at current or
-historical heads; that fact is already represented by the Automerge dependency
-graph. Change exchange therefore needs no historical-batch variant.
+historical heads. The Automerge dependency graph records the causal base, but
+cannot prove whether the caller used `batchAt()` or whether that base was
+current when written. Record historical-proposal intent in application
+metadata when it matters. Change exchange needs no historical-batch variant.
 
 A conforming `commit()` must atomically enforce:
 
@@ -227,3 +239,17 @@ The branded helpers are also not validators. `asAmChangeHash()` and
 `asAmHeads()` additionally deduplicates and sorts strings, but it does not prove
 that those heads belong to a document. `changeAt()` and `batchAt()` explicitly
 check historical-head membership before invoking application callbacks.
+
+:::caution[Head validation is operation-specific]
+`changeAt()` and `batchAt()` reject empty or missing base heads before callbacks
+run; base-validation failures use `INVALID_BASE_HEADS`, subject to the earlier
+checks described above. `blameAll()` also rejects a requested view that
+Rust/WASM cannot materialize, using `BLAME_FAILED`.
+
+Today, `read({ amHeads })`, `diff()`, and
+`exportChanges({ amSinceHeads })` instead pass normalized head sets to
+Automerge without first proving membership in this document. Their behavior for
+missing hashes is therefore Automerge-defined and is not a validation
+guarantee. Only pass known document heads to those operations. Adamant does not
+yet expose one uniform head-membership validator across all APIs.
+:::

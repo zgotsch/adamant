@@ -106,6 +106,14 @@ not the historical base. A stale write rejects the entire batch. Adamant does
 not rerun the outer callback or any step, and it cannot undo external side
 effects those callbacks already performed.
 
+The storage CAS is document-wide. If Adamant loads current heads `{H1}`, builds
+a branch from historical heads `{H0}`, and a different writer advances storage
+to `{H2}` before commit, the adapter rejects Adamant's attempted publication of
+`{H1, branchHead}`. This remains true when the other writer changed an
+unrelated field. Adamant does not automatically merge that write or retry the
+callback. See [History, branches, and concurrency](/guides/history/#use-optimistic-preconditions)
+for the complete head-role model.
+
 CAS over heads does not by itself protect a sidecar-only repair because that
 write can leave heads unchanged. Adapters must enforce sidecar immutability and
 document-wide batch size/index constraints in the same atomic operation. See
@@ -123,15 +131,22 @@ Adamant 0.0.0 is a technical spike with these explicit constraints:
 - Structured-cloneable metadata. A durable adapter may support a smaller value
   set according to its codec.
 - One serial writer per Automerge actor ID. Do not share an explicit `amActorId`
-  between concurrent processes.
+  between concurrent processes. A historical base that would fork that
+  actor's sequence may use a derived actor ID, so `ChangeInfo.amActorId` is not
+  an application identity or authorization principal.
 - Non-empty, document-local heads for `changeAt` and `batchAt`, preserving a
   single creation root.
 - At most one new local Automerge change per `change` or `changeAt` call. A
   no-op writes neither metadata nor document state.
 - Batches are single-document. `batch()` starts from current heads;
-  `batchAt()` creates a linear chain from explicit historical heads while its
-  persisted snapshot preserves newer current work. Every non-noop step is one
-  change, and all final bytes and sidecars use one storage commit.
+  `batchAt()` creates a linear chain from explicit document-local base heads
+  while its persisted snapshot preserves newer current work. Every non-noop
+  step is one change, and all final bytes and sidecars use one storage commit.
+- Historical batching does more Automerge work than current-head batching:
+  every non-noop step uses the historical-change path and Adamant recovers the
+  branch changes after the callback. Ordinary `batch()` retains each change's
+  bytes while staging. Benchmark large documents and long batches rather than
+  assuming equal cost.
 - Batch callbacks are synchronous. There is no plan/commit lifecycle, domain
   validator, cross-document transaction, or automatic retry.
 - No built-in durable adapter. `InMemoryStorage` exists for tests and
@@ -144,6 +159,13 @@ Automerge changes or sync messages therefore do not carry it. Use
 Adamant does not authenticate bundles, authorize metadata, or apply an
 application schema beyond structured cloneability. Validate those concerns
 before `applyChanges()`.
+
+Head membership validation is not uniform across every historical API.
+`changeAt()` and `batchAt()` reject missing bases before callbacks run, and
+`blameAll()` rejects a view it cannot materialize. `read()`, `diff()`, and
+incremental `exportChanges()` currently delegate their supplied heads to
+Automerge, so callers must provide known heads from the same document. See
+[Validation and trust boundaries](/guides/validation/#deliberately-outside-the-boundary).
 
 ## Editing semantics
 

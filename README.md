@@ -105,6 +105,17 @@ For the smallest end-to-end example, run:
 bun run example:basic
 ```
 
+To keep multiple versions—a mainline and a proposal—addressable at the same
+time, run:
+
+```sh
+bun run example:branching
+```
+
+See [`examples/branching.ts`](examples/branching.ts) for a proposal created from
+one saved baseline, version-specific reads, and a two-head current frontier
+that combines non-conflicting mainline and proposal work.
+
 For the complete payment-terms example adapted from `roll_our_own`, run:
 
 ```sh

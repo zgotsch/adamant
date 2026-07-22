@@ -12,6 +12,19 @@ bun run example:basic
 with the re-exported `Automerge.splice` helper, and computes character-level
 `blameAll` provenance.
 
+## Branching
+
+Run the simultaneous-versions example from the repository root:
+
+```sh
+bun run example:branching
+```
+
+[`branching.ts`](./branching.ts) saves one baseline, advances a mainline, and
+creates a proposal from that original version with `changeAt()`. It then reads
+the baseline, mainline, and proposal independently. The final current document
+has two heads and combines the non-conflicting work from both branches.
+
 ## Batch
 
 Run the ordered single-document batch example from the repository root:

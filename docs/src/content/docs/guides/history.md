@@ -147,6 +147,12 @@ If the callback is a noop, `changeAt()` creates no branch or sidecar, performs
 no storage write, and returns `kind: "noop"` with the unchanged current
 snapshot and no `amBranchHeads`.
 
+:::tip[Run the simultaneous-versions example]
+From the repository root, run `bun run example:branching` to inspect a saved
+baseline, a mainline, a branch-only proposal, and their two-head combined
+current view.
+:::
+
 ## Build a linear batch from history
 
 `batchAt()` extends the same branching model across several separately

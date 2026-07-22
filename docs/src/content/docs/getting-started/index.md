@@ -28,6 +28,13 @@ bun install
 bun run example:basic
 ```
 
+To see a mainline and a proposal remain independently addressable in one
+document:
+
+```sh
+bun run example:branching
+```
+
 The repository also includes an ordered batch example:
 
 ```sh

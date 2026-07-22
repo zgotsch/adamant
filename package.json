@@ -1,6 +1,6 @@
 {
   "name": "adamant",
-  "version": "0.1.0",
+  "version": "0.0.0",
   "description": "Automerge-backed version control for application data",
   "type": "module",
   "main": "./dist/index.js",

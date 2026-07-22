@@ -10,7 +10,7 @@ version numbers are not supposed to match.
 
 | Layer | Version | Role |
 | --- | --- | --- |
-| Adamant package | `0.1.0` | Public JavaScript API, metadata sidecar, persistence contract, and change exchange. |
+| Adamant package | `0.0.0` | Public JavaScript API, metadata sidecar, persistence contract, and change exchange. |
 | Node.js | `>=20` | Supported runtime. |
 | Package format | ESM | The package root exposes an `import` entry; no CommonJS entry is declared. |
 | `@automerge/automerge` | exactly `3.3.2` | Creates, changes, merges, reads, diffs, and serializes documents in JavaScript. |
@@ -25,7 +25,7 @@ misaligned offsets.
 
 ```text
 application
-└─ adamant 0.1.0
+└─ adamant 0.0.0
    ├─ @automerge/automerge 3.3.2
    │  └─ mutation, history, merge, diff, save/load
    └─ adamant_wasm
@@ -130,7 +130,7 @@ WASM artifacts and do not need a Rust toolchain.
 
 ## Stability
 
-The package is currently an experimental `0.1.0` technical spike. The storage
+The package is currently an unpublished `0.0.0` technical spike. The storage
 contract, bundle validation, and provenance semantics should be evaluated as
 library boundaries, not assumed to be permanently frozen. Pin Adamant itself in
 downstream foundational systems and review release notes and persisted-data

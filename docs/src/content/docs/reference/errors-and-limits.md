@@ -105,7 +105,7 @@ the entire batch. Adamant does not rerun the outer callback or any step.
 
 ## Runtime and data limits
 
-Adamant 0.1.0 is a technical spike with these explicit constraints:
+Adamant 0.0.0 is a technical spike with these explicit constraints:
 
 - Node.js 20 or newer; browser runtimes are not currently supported.
 - ESM package consumption through the package-root `import` export.

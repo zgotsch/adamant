@@ -33,15 +33,15 @@ await note.change(
   },
 );
 
-const snapshot = await note.read();
-const blame = await note.blameAll();
+const amSnapshot = await note.read();
+const amBlame = await note.blameAll();
 
 console.log("Current document:");
 console.log(
   JSON.stringify(
     {
-      title: snapshot.value.title,
-      body: snapshot.value.body,
+      title: amSnapshot.value.title,
+      body: amSnapshot.value.body,
     },
     null,
     2,
@@ -49,21 +49,21 @@ console.log(
 );
 
 console.log("\nVisible provenance:");
-for (const span of blame.textSpans) {
+for (const span of amBlame.textSpans) {
   const property = span.path[0];
   if (typeof property !== "string") continue;
-  const value = snapshot.value[property as keyof Note];
+  const value = amSnapshot.value[property as keyof Note];
   if (typeof value !== "string") continue;
 
-  const change = blame.changes[span.changeHash];
+  const amChange = amBlame.changes[span.amChangeHash];
   const range = `${property}[${span.start}:${span.start + span.length}]`;
   const text = value.slice(span.start, span.start + span.length);
-  if (change === undefined || change.status === "missing") {
+  if (amChange === undefined || amChange.status === "missing") {
     console.log(`- ${range} ${JSON.stringify(text)} <- missing metadata`);
     continue;
   }
 
   console.log(`- ${range} ${JSON.stringify(text)}`);
-  console.log(`  ${change.info.metadata.actor}: ${change.info.metadata.reason}`);
-  console.log(`  change ${span.changeHash.slice(0, 12)}…`);
+  console.log(`  ${amChange.info.metadata.actor}: ${amChange.info.metadata.reason}`);
+  console.log(`  change ${span.amChangeHash.slice(0, 12)}…`);
 }

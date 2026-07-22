@@ -1,24 +1,29 @@
 import * as Automerge from "@automerge/automerge";
 
 import {
-  asChangeHash,
-  asHeads,
+  asAmChangeHash,
+  asAmHeads,
+  type ChangeGroup,
   type ChangeInfo,
 } from "./types.js";
 
 export function decodeChangeInfo<Metadata>(
-  bytes: Uint8Array,
+  amChangeBytes: Uint8Array,
   metadata: Metadata,
+  group: ChangeGroup,
 ): ChangeInfo<Metadata> {
-  const decoded = Automerge.decodeChange(bytes);
+  const decodedAmChange = Automerge.decodeChange(amChangeBytes);
   return {
-    hash: asChangeHash(decoded.hash),
-    actorId: decoded.actor,
-    sequence: decoded.seq,
-    startOperation: decoded.startOp,
-    dependencies: asHeads(decoded.deps),
-    timestamp: decoded.time,
-    ...(decoded.message === null ? {} : { message: decoded.message }),
+    amChangeHash: asAmChangeHash(decodedAmChange.hash),
+    amActorId: decodedAmChange.actor,
+    amActorSequence: decodedAmChange.seq,
+    amStartOperation: decodedAmChange.startOp,
+    amDependencies: asAmHeads(decodedAmChange.deps),
+    amTimestamp: decodedAmChange.time,
+    ...(decodedAmChange.message === null
+      ? {}
+      : { amMessage: decodedAmChange.message }),
+    group,
     metadata,
   };
 }

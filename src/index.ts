@@ -7,6 +7,7 @@ export {
 } from "./repository.js";
 export type {
   AdamantOptions,
+  ChangeBatch,
   CreateOptions,
   DiffOptions,
   ExportChangesOptions,
@@ -17,7 +18,7 @@ export { InMemoryStorage } from "./in_memory_storage.js";
 export type { BlameAllOptions } from "./blame.js";
 export type {
   AdamantStorage,
-  StoredChangeMetadata,
+  StoredChangeSidecar,
   StoredDocument,
   StorageWrite,
 } from "./storage.js";

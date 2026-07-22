@@ -6,33 +6,33 @@ import {
   DocumentExistsError,
   MetadataConflictError,
 } from "./errors.js";
-import { sameHeads } from "./heads.js";
+import { sameAmHeads } from "./heads.js";
 import type {
   AdamantStorage,
-  StoredChangeMetadata,
+  StoredChangeSidecar,
   StoredDocument,
   StorageWrite,
 } from "./storage.js";
 import type {
-  ChangeHash,
+  AmChangeHash,
+  AmHeads,
   DocumentId,
   DocumentLineage,
-  Heads,
 } from "./types.js";
 
 interface MemoryDocument<Metadata> {
-  bytes: Uint8Array;
-  heads: Heads;
+  amDocumentBytes: Uint8Array;
+  amHeads: AmHeads;
   lineage: DocumentLineage;
-  metadata: Map<ChangeHash, Metadata>;
+  changeSidecars: Map<AmChangeHash, StoredChangeSidecar<Metadata>>;
 }
 
 function copy<Value>(value: Value): Value {
   return structuredClone(value);
 }
 
-function copyHeads(heads: Heads): Heads {
-  return [...heads];
+function copyAmHeads(amHeads: AmHeads): AmHeads {
+  return [...amHeads];
 }
 
 /** Reference adapter and executable model for the storage contract. */
@@ -43,8 +43,8 @@ export class InMemoryStorage<Metadata> implements AdamantStorage<Metadata> {
     const stored = this.#documents.get(documentId);
     if (stored === undefined) return null;
     return {
-      bytes: stored.bytes.slice(),
-      heads: copyHeads(stored.heads),
+      amDocumentBytes: stored.amDocumentBytes.slice(),
+      amHeads: copyAmHeads(stored.amHeads),
       lineage: stored.lineage,
     };
   }
@@ -56,13 +56,13 @@ export class InMemoryStorage<Metadata> implements AdamantStorage<Metadata> {
       if (existing !== undefined) throw new DocumentExistsError(write.documentId);
     } else {
       if (existing === undefined) {
-        throw new ConcurrentWriteError(write.documentId, write.expectedHeads, []);
+        throw new ConcurrentWriteError(write.documentId, write.amExpectedHeads, []);
       }
-      if (!sameHeads(existing.heads, write.expectedHeads)) {
+      if (!sameAmHeads(existing.amHeads, write.amExpectedHeads)) {
         throw new ConcurrentWriteError(
           write.documentId,
-          write.expectedHeads,
-          existing.heads,
+          write.amExpectedHeads,
+          existing.amHeads,
         );
       }
       if (existing.lineage !== write.lineage) {
@@ -74,38 +74,63 @@ export class InMemoryStorage<Metadata> implements AdamantStorage<Metadata> {
       }
     }
 
-    const nextMetadata = new Map(existing?.metadata ?? []);
+    const nextChangeSidecars = new Map(existing?.changeSidecars ?? []);
     for (const change of write.changeRecords) {
-      if (nextMetadata.has(change.hash)) {
-        if (!isDeepStrictEqual(nextMetadata.get(change.hash), change.metadata)) {
-          throw new MetadataConflictError(write.documentId, change.hash);
+      const existingSidecar = nextChangeSidecars.get(change.amChangeHash);
+      if (existingSidecar !== undefined) {
+        if (
+          !isDeepStrictEqual(existingSidecar.metadata, change.metadata) ||
+          !isDeepStrictEqual(existingSidecar.group, change.group)
+        ) {
+          throw new MetadataConflictError(write.documentId, change.amChangeHash);
         }
         continue;
       }
-      nextMetadata.set(change.hash, copy(change.metadata));
+      if (change.group.kind === "batch") {
+        for (const sidecar of nextChangeSidecars.values()) {
+          if (
+            sidecar.group.kind !== "batch" ||
+            sidecar.group.id !== change.group.id
+          ) {
+            continue;
+          }
+          if (
+            sidecar.group.size !== change.group.size ||
+            sidecar.group.index === change.group.index
+          ) {
+            throw new MetadataConflictError(write.documentId, change.amChangeHash);
+          }
+        }
+      }
+      nextChangeSidecars.set(
+        change.amChangeHash,
+        copy({
+          amChangeHash: change.amChangeHash,
+          metadata: change.metadata,
+          group: change.group,
+        }),
+      );
     }
 
     this.#documents.set(write.documentId, {
-      bytes: write.bytes.slice(),
-      heads: copyHeads(write.heads),
+      amDocumentBytes: write.amDocumentBytes.slice(),
+      amHeads: copyAmHeads(write.amHeads),
       lineage: write.lineage,
-      metadata: nextMetadata,
+      changeSidecars: nextChangeSidecars,
     });
   }
 
-  async loadChangeMetadata(
+  async loadChangeSidecars(
     documentId: DocumentId,
-    hashes: readonly ChangeHash[],
-  ): Promise<readonly StoredChangeMetadata<Metadata>[]> {
-    const metadata = this.#documents.get(documentId)?.metadata;
-    if (metadata === undefined) return [];
+    amChangeHashes: readonly AmChangeHash[],
+  ): Promise<readonly StoredChangeSidecar<Metadata>[]> {
+    const changeSidecars = this.#documents.get(documentId)?.changeSidecars;
+    if (changeSidecars === undefined) return [];
 
-    const result: StoredChangeMetadata<Metadata>[] = [];
-    for (const hash of hashes) {
-      const value = metadata.get(hash);
-      if (value !== undefined || metadata.has(hash)) {
-        result.push({ hash, metadata: copy(value as Metadata) });
-      }
+    const result: StoredChangeSidecar<Metadata>[] = [];
+    for (const amChangeHash of amChangeHashes) {
+      const sidecar = changeSidecars.get(amChangeHash);
+      if (sidecar !== undefined) result.push(copy(sidecar));
     }
     return result;
   }

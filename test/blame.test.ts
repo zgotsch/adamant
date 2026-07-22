@@ -4,8 +4,8 @@ import * as Automerge from "@automerge/automerge";
 import {
   InMemoryStorage,
   createAdamant,
-  type ChangeHash,
-  type StoredChangeMetadata,
+  type AmChangeHash,
+  type StoredChangeSidecar,
 } from "../src/index.js";
 
 interface TextDocument {
@@ -25,9 +25,11 @@ describe("blameAll", () => {
       { body: "A😀BC" },
       { actor: "template", reason: "initial" },
     );
-    const initialHeads = (await document.read()).heads;
-    const initialHash = initialHeads[0];
-    if (initialHash === undefined) throw new Error("missing initial change");
+    const initialAmHeads = (await document.read()).amHeads;
+    const initialAmChangeHash = initialAmHeads[0];
+    if (initialAmChangeHash === undefined) {
+      throw new Error("missing initial change");
+    }
 
     const edit = await document.change(
       { actor: "alice", reason: "replace B" },
@@ -39,29 +41,44 @@ describe("blameAll", () => {
 
     const blame = await document.blameAll();
     expect(blame.indexUnit).toBe("utf16");
-    expect(blame.textSpans.map(({ start, length, changeHash, path }) => ({
+    expect(blame.textSpans.map(({ start, length, amChangeHash, path }) => ({
       start,
       length,
-      changeHash,
+      amChangeHash,
       path,
     }))).toEqual([
-      { start: 0, length: 3, changeHash: initialHash, path: ["body"] },
-      { start: 3, length: 2, changeHash: edit.change.hash, path: ["body"] },
-      { start: 5, length: 1, changeHash: initialHash, path: ["body"] },
+      {
+        start: 0,
+        length: 3,
+        amChangeHash: initialAmChangeHash,
+        path: ["body"],
+      },
+      {
+        start: 3,
+        length: 2,
+        amChangeHash: edit.change.amChangeHash,
+        path: ["body"],
+      },
+      {
+        start: 5,
+        length: 1,
+        amChangeHash: initialAmChangeHash,
+        path: ["body"],
+      },
     ]);
-    expect(blame.changes[edit.change.hash]).toEqual({
+    expect(blame.changes[edit.change.amChangeHash]).toEqual({
       status: "present",
       info: edit.change,
     });
 
-    const historical = await document.blameAll({ heads: initialHeads });
-    expect(historical.heads).toEqual(initialHeads);
+    const historical = await document.blameAll({ amHeads: initialAmHeads });
+    expect(historical.amHeads).toEqual(initialAmHeads);
     expect(historical.textSpans).toHaveLength(1);
     expect(historical.textSpans[0]).toMatchObject({
       path: ["body"],
       start: 0,
       length: 5,
-      changeHash: initialHash,
+      amChangeHash: initialAmChangeHash,
     });
   });
 
@@ -72,8 +89,10 @@ describe("blameAll", () => {
       { body: "A😀BC" },
       { actor: "template", reason: "initial" },
     );
-    const initialHash = (await document.read()).heads[0];
-    if (initialHash === undefined) throw new Error("missing initial change");
+    const initialAmChangeHash = (await document.read()).amHeads[0];
+    if (initialAmChangeHash === undefined) {
+      throw new Error("missing initial change");
+    }
 
     const formatting = await document.change(
       { actor: "alice", reason: "format text" },
@@ -102,9 +121,9 @@ describe("blameAll", () => {
       path: ["body"],
       start: 0,
       length: 5,
-      changeHash: initialHash,
+      amChangeHash: initialAmChangeHash,
     });
-    expect(blame.changes[formatting.change.hash]).toBeUndefined();
+    expect(blame.changes[formatting.change.amChangeHash]).toBeUndefined();
   });
 
   test("reports the visible winner and all concurrent scalar candidates", async () => {
@@ -114,7 +133,7 @@ describe("blameAll", () => {
       { body: "base" },
       { actor: "template", reason: "initial" },
     );
-    const base = (await document.read()).heads;
+    const amBaseHeads = (await document.read()).amHeads;
     const user = await document.change(
       { actor: "alice", reason: "manual rewrite" },
       (draft) => {
@@ -122,7 +141,7 @@ describe("blameAll", () => {
       },
     );
     const template = await document.changeAt(
-      base,
+      amBaseHeads,
       { actor: "template", reason: "template refresh" },
       (draft) => {
         draft.body = "template";
@@ -140,31 +159,35 @@ describe("blameAll", () => {
     expect(body!.visible.valueKind).toBe("text");
     expect(
       new Set([
-        body!.visible.changeHash,
-        ...body!.conflicts.map((candidate) => candidate.changeHash),
+        body!.visible.amChangeHash,
+        ...body!.conflicts.map((candidate) => candidate.amChangeHash),
       ]),
-    ).toEqual(new Set([user.change.hash, template.change.hash]));
+    ).toEqual(
+      new Set([user.change.amChangeHash, template.change.amChangeHash]),
+    );
     expect(body!.conflicts).toHaveLength(1);
-    expect(blame.changes[user.change.hash]?.status).toBe("present");
-    expect(blame.changes[template.change.hash]?.status).toBe("present");
+    expect(blame.changes[user.change.amChangeHash]?.status).toBe("present");
+    expect(blame.changes[template.change.amChangeHash]?.status).toBe("present");
   });
 
   test("batch-loads metadata and represents a missing sidecar explicitly", async () => {
-    class MissingMetadataStorage extends InMemoryStorage<Metadata> {
+    class MissingSidecarStorage extends InMemoryStorage<Metadata> {
       calls = 0;
-      missing: ChangeHash | undefined;
+      missing: AmChangeHash | undefined;
 
-      override async loadChangeMetadata(
+      override async loadChangeSidecars(
         documentId: string,
-        hashes: readonly ChangeHash[],
-      ): Promise<readonly StoredChangeMetadata<Metadata>[]> {
+        amChangeHashes: readonly AmChangeHash[],
+      ): Promise<readonly StoredChangeSidecar<Metadata>[]> {
         this.calls += 1;
-        const records = await super.loadChangeMetadata(documentId, hashes);
-        return records.filter((record) => record.hash !== this.missing);
+        const records = await super.loadChangeSidecars(documentId, amChangeHashes);
+        return records.filter(
+          (record) => record.amChangeHash !== this.missing,
+        );
       }
     }
 
-    const storage = new MissingMetadataStorage();
+    const storage = new MissingSidecarStorage();
     const document = await createAdamant({ storage }).create<TextDocument>(
       "doc",
       { body: "initial" },
@@ -177,13 +200,13 @@ describe("blameAll", () => {
       },
     );
     if (edit.kind !== "committed") throw new Error("expected commit");
-    storage.missing = edit.change.hash;
+    storage.missing = edit.change.amChangeHash;
 
     const blame = await document.blameAll();
     expect(storage.calls).toBe(1);
-    expect(blame.changes[edit.change.hash]).toEqual({
+    expect(blame.changes[edit.change.amChangeHash]).toEqual({
       status: "missing",
-      hash: edit.change.hash,
+      amChangeHash: edit.change.amChangeHash,
     });
   });
 });

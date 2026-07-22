@@ -12,6 +12,23 @@ bun run example:basic
 with the re-exported `Automerge.splice` helper, and computes character-level
 `blameAll` provenance.
 
+## Batch
+
+Run the ordered single-document batch example from the repository root:
+
+```sh
+bun run example:batch
+```
+
+[`batch.ts`](./batch.ts) applies two separately attributed Automerge changes to
+one document and persists their final bytes and sidecars in one storage commit.
+It prints the generated correlation ID, dense step order, the historically
+addressable state after the first change, and the final document.
+
+A batch is not a general transaction system: it cannot span documents, branch
+from historical heads, run asynchronous work, validate domain invariants, or
+retry callbacks automatically.
+
 ## String document
 
 Run the example from the repository root:

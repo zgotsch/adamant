@@ -9,6 +9,7 @@ export type AdamantErrorCode =
   | "INVALID_METADATA"
   | "INVALID_BASE_HEADS"
   | "INVALID_CHANGE_BUNDLE"
+  | "INVALID_BATCH"
   | "BLAME_FAILED";
 
 export class AdamantError extends Error {
@@ -45,13 +46,13 @@ export class DocumentNotFoundError extends AdamantError {
 export class ConcurrentWriteError extends AdamantError {
   constructor(
     documentId: string,
-    expectedHeads: readonly string[],
-    actualHeads: readonly string[],
+    amExpectedHeads: readonly string[],
+    amActualHeads: readonly string[],
   ) {
     super("CONCURRENT_WRITE", `Document ${documentId} changed concurrently`, {
       documentId,
-      expectedHeads,
-      actualHeads,
+      amExpectedHeads,
+      amActualHeads,
     });
     this.name = "ConcurrentWriteError";
   }
@@ -65,11 +66,11 @@ export class StorageIntegrityError extends AdamantError {
 }
 
 export class MetadataConflictError extends AdamantError {
-  constructor(documentId: string, changeHash: string) {
+  constructor(documentId: string, amChangeHash: string) {
     super(
       "METADATA_CONFLICT",
-      `Metadata for change ${changeHash} in document ${documentId} is immutable`,
-      { documentId, changeHash },
+      `Durable sidecar for change ${amChangeHash} in document ${documentId} conflicts with stored history`,
+      { documentId, amChangeHash },
     );
     this.name = "MetadataConflictError";
   }

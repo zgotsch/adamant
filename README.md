@@ -13,6 +13,7 @@ that Automerge does not provide:
 
 - required, caller-defined metadata for each change;
 - atomic document-plus-metadata persistence with compare-and-swap;
+- ordered, separately attributed change batches with one storage commit;
 - historical `changeAt` as a first-class operation;
 - metadata-preserving change exchange; and
 - whole-document visible map, list, direct-conflict, and text provenance.
@@ -60,7 +61,7 @@ const contract = await adamant.create<Contract>(
   },
 );
 
-const generatedHeads = (await contract.read()).heads;
+const generatedHeads = (await contract.read()).amHeads;
 
 await contract.change(
   {
@@ -86,14 +87,14 @@ const refreshed = await contract.changeAt(
 );
 
 if (refreshed.kind === "committed") {
-  console.log(refreshed.snapshot.heads); // combined current heads
-  console.log(refreshed.branchHeads); // heads of the refreshed branch
+  console.log(refreshed.snapshot.amHeads); // combined current heads
+  console.log(refreshed.amBranchHeads); // heads of the refreshed branch
 }
 
-const blame = await contract.blameAll();
-for (const span of blame.textSpans) {
-  const change = blame.changes[span.changeHash];
-  console.log(span.path, span.start, span.length, change);
+const amBlame = await contract.blameAll();
+for (const span of amBlame.textSpans) {
+  const amChange = amBlame.changes[span.amChangeHash];
+  console.log(span.path, span.start, span.length, amChange);
 }
 ```
 
@@ -113,6 +114,16 @@ See [`examples/string-document.ts`](examples/string-document.ts) for atomic
 UTF-16 edits, rich change metadata, historical reads, `changeAt` branching,
 automatic merging, diffs, and readable `blameAll` output.
 
+For multiple attributed changes committed together, run:
+
+```sh
+bun run example:batch
+```
+
+See [`examples/batch.ts`](examples/batch.ts) for ordered batch steps, a generated
+correlation ID, historical access to an intermediate change, and one atomic
+storage write.
+
 One call to `change` or `changeAt` produces either:
 
 - `{ kind: "committed", ... }` with exactly one metadata-bearing change; or
@@ -122,6 +133,58 @@ This distinction prevents metadata records that do not correspond to an actual
 Automerge change. `changeAt` requires a non-empty base so every branch retains
 the document's single creation root.
 
+## Ordered batches
+
+`batch` creates several distinct Automerge changes against one document's
+current heads, then persists the final document bytes and all sidecars in one
+storage commit:
+
+```ts
+const amBatchBaseHeads = (await contract.read()).amHeads;
+
+const amBatchResult = await contract.batch(
+  (batch) => {
+    batch.change(
+      { actor: { type: "user", id: "alice" }, reason: "Mark as executed" },
+      (draft) => {
+        draft.title = "Executed Asset Purchase Agreement";
+      },
+      { amMessage: "Mark agreement as executed" },
+    );
+
+    batch.change(
+      { actor: { type: "user", id: "bob" }, reason: "Add review note" },
+      (draft) => {
+        Automerge.splice(draft, ["body"], draft.body.length, 0, " Reviewed.");
+      },
+    );
+
+    return "ready-for-review";
+  },
+  { amExpectedHeads: amBatchBaseHeads },
+);
+
+if (amBatchResult.kind === "committed") {
+  console.log(amBatchResult.batch.id, amBatchResult.batch.size); // correlation only
+  console.log(amBatchResult.value); // "ready-for-review"
+  console.log(amBatchResult.changes); // ordered ChangeInfo records
+}
+```
+
+Every non-noop `batch.change` step becomes a separately attributable,
+historically addressable Automerge change. Noop steps are omitted, and their
+metadata is not persisted. The zero-based `change.group.index` values are dense
+across committed steps. Standalone changes report
+`group: { kind: "standalone" }`; batch changes report their batch ID, index,
+and final size.
+
+The generated batch ID correlates changes; it is not a caller-supplied
+idempotency key and does not create another history layer or a general
+transaction manager. Batches operate on one document at its current heads.
+Callbacks must be synchronous. Adamant does not provide batch `changeAt`,
+cross-document transactions, planning, validation hooks, or automatic callback
+retries.
+
 ## Storage contract
 
 Applications provide an `AdamantStorage<Metadata>`:
@@ -130,20 +193,23 @@ Applications provide an `AdamantStorage<Metadata>`:
 interface AdamantStorage<Metadata> {
   load(documentId: string): Promise<StoredDocument | null>;
   commit(write: StorageWrite<Metadata>): Promise<void>;
-  loadChangeMetadata(
+  loadChangeSidecars(
     documentId: string,
-    hashes: readonly ChangeHash[],
-  ): Promise<readonly StoredChangeMetadata<Metadata>[]>;
+    amChangeHashes: readonly AmChangeHash[],
+  ): Promise<readonly StoredChangeSidecar<Metadata>[]>;
 }
 ```
 
 `commit` is the strong boundary. An adapter must atomically persist the new
-Automerge bytes and every `changeRecords` metadata record. Updates must compare
-the stored head set with `expectedHeads` and the stable document `lineage`. A
-missing metadata record is inserted; an existing record is an idempotent success
-only when its durable metadata is equivalent, and otherwise fails. A PostgreSQL
-adapter can satisfy these rules in one transaction without introducing
-PostgreSQL concepts into Adamant itself.
+Automerge bytes and every `changeRecords` sidecar record. Updates must compare
+the stored head set with `amExpectedHeads` and the stable document `lineage`. A
+sidecar contains the required metadata and standalone-or-batch group. A missing
+record is inserted; an existing record is an idempotent success only when its
+durable metadata and group are equivalent, and otherwise fails. Within a
+document, every record sharing a batch ID must agree on `size`, and a
+`(batch ID, index)` pair can identify only one change. The adapter enforces
+those rules in the same atomic write. A PostgreSQL adapter can do so without
+introducing PostgreSQL concepts into Adamant itself.
 
 Every write includes both a complete serialized document and the raw changes
 whose metadata must be inserted or verified. A simple adapter may store only the
@@ -153,15 +219,17 @@ reconstructs a complete document.
 Metadata is a sidecar keyed by the Automerge change hash. It is not embedded in
 Automerge's binary document and therefore does not travel with raw Automerge
 sync messages. Use `exportChanges` and `applyChanges` when moving history through
-Adamant so the metadata travels with each raw change. Bundles carry both the
-document ID and a random, stable lineage ID, which prevents accidentally merging
-history from another document. The metadata type is generic and values must be
-structured-cloneable; the storage adapter defines which of those values it can
-durably encode and how durable equality is determined.
+Adamant so metadata and batch membership travel with each raw change. Bundles
+carry both the document ID and a random, stable lineage ID, which prevents
+accidentally merging history from another document. The metadata type is
+generic and values must be structured-cloneable; the storage adapter defines
+which of those values it can durably encode and how durable equality is
+determined. On import, Adamant also verifies that batch indexes follow the
+changes' direct Automerge dependency order.
 
 ## Provenance semantics
 
-`blameAll({ heads? })` loads the serialized document once into the Rust/WASM
+`blameAll({ amHeads? })` loads the serialized document once into the Rust/WASM
 helper, traverses it there, and returns one run-compressed result. Adamant then
 batch-loads all referenced application metadata.
 
@@ -192,13 +260,13 @@ one author.
 
 ## Concurrency and actor IDs
 
-Storage CAS prevents lost server writes. `expectedHeads` can additionally reject
-a stale caller plan before its mutation callback runs. Adamant does not
-automatically retry callbacks because callbacks may not be safe to execute
-twice.
+Storage CAS prevents lost server writes. `amExpectedHeads` can additionally reject
+a stale caller plan before a standalone mutation callback runs or, for a batch,
+once before any batch callback runs. Adamant does not automatically retry
+callbacks because callbacks may not be safe to execute twice.
 
 Each repository instance gets a random Automerge actor ID by default. If an
-application supplies `actorId`, it must not use that ID concurrently in multiple
+application supplies `amActorId`, it must not use that ID concurrently in multiple
 processes: Automerge requires each actor's changes to be sequential.
 
 ## Development

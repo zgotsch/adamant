@@ -6,9 +6,9 @@ import {
   MetadataConflictError,
   StorageIntegrityError,
   createAdamant,
-  type ChangeHash,
-  type Heads,
-  type StoredChangeMetadata,
+  type AmChangeHash,
+  type AmHeads,
+  type StoredChangeSidecar,
 } from "../src/index.js";
 
 interface Document {
@@ -31,7 +31,7 @@ describe("AdamantRepository", () => {
       "contract-1",
       { title: "Draft", template: { text: "Net 30" }, note: "" },
       { actor: "template", reason: "initial render" },
-      { message: "Create contract", timestamp: 1_700_000_000 },
+      { amMessage: "Create contract", amTimestamp: 1_700_000_000 },
     );
 
     const snapshot = await document.read();
@@ -40,13 +40,13 @@ describe("AdamantRepository", () => {
       template: { text: "Net 30" },
       note: "",
     });
-    expect(snapshot.heads).toHaveLength(1);
+    expect(snapshot.amHeads).toHaveLength(1);
 
-    const info = await document.changeInfo(snapshot.heads[0]!);
+    const info = await document.changeInfo(snapshot.amHeads[0]!);
     expect(info).toMatchObject({
-      hash: snapshot.heads[0],
-      message: "Create contract",
-      timestamp: 1_700_000_000,
+      amChangeHash: snapshot.amHeads[0],
+      amMessage: "Create contract",
+      amTimestamp: 1_700_000_000,
       metadata: { actor: "template", reason: "initial render" },
     });
   });
@@ -61,9 +61,9 @@ describe("AdamantRepository", () => {
     );
 
     const snapshot = await document.read();
-    expect(snapshot.heads).toHaveLength(1);
+    expect(snapshot.amHeads).toHaveLength(1);
     expect(snapshot.value).toEqual({});
-    expect((await document.changeInfo(snapshot.heads[0]!))?.metadata.reason).toBe(
+    expect((await document.changeInfo(snapshot.amHeads[0]!))?.metadata.reason).toBe(
       "initialize empty document",
     );
   });
@@ -88,7 +88,7 @@ describe("AdamantRepository", () => {
       (draft) => {
         draft.title = "Final";
       },
-      { message: "Rename contract" },
+      { amMessage: "Rename contract" },
     );
     expect(changed.kind).toBe("committed");
     if (changed.kind !== "committed") throw new Error("expected commit");
@@ -119,7 +119,7 @@ describe("AdamantRepository", () => {
 
     metadata.labels!.push("mutated later");
     expect(result.change.metadata.labels).toEqual(["manual"]);
-    expect((await document.changeInfo(result.change.hash))?.metadata.labels).toEqual([
+    expect((await document.changeInfo(result.change.amChangeHash))?.metadata.labels).toEqual([
       "manual",
     ]);
   });
@@ -150,7 +150,7 @@ describe("AdamantRepository", () => {
       { title: "Draft", template: { text: "Net 30" }, note: "" },
       { actor: "template", reason: "initial render" },
     );
-    const templateHeads = (await document.read()).heads;
+    const templateAmHeads = (await document.read()).amHeads;
 
     await document.change(
       { actor: "alice", reason: "add note" },
@@ -160,7 +160,7 @@ describe("AdamantRepository", () => {
     );
 
     const refreshed = await document.changeAt(
-      templateHeads,
+      templateAmHeads,
       { actor: "template", reason: "refresh payment terms" },
       (draft) => {
         draft.template.text = "Net 45";
@@ -170,10 +170,10 @@ describe("AdamantRepository", () => {
     if (refreshed.kind !== "committed") throw new Error("expected commit");
     expect(refreshed.snapshot.value.template.text).toBe("Net 45");
     expect(refreshed.snapshot.value.note).toBe("Call the customer");
-    expect(refreshed.branchHeads).toHaveLength(1);
-    expect(refreshed.snapshot.heads).toHaveLength(2);
+    expect(refreshed.amBranchHeads).toHaveLength(1);
+    expect(refreshed.snapshot.amHeads).toHaveLength(2);
 
-    const historical = await document.read({ heads: templateHeads });
+    const historical = await document.read({ amHeads: templateAmHeads });
     expect(historical.value).toEqual({
       title: "Draft",
       template: { text: "Net 30" },
@@ -201,7 +201,7 @@ describe("AdamantRepository", () => {
     ).rejects.toMatchObject({ code: "INVALID_BASE_HEADS" });
   });
 
-  test("expectedHeads rejects a stale plan before running its callback", async () => {
+  test("amExpectedHeads rejects a stale plan before running its callback", async () => {
     const storage = new InMemoryStorage<Metadata>();
     const repository = createAdamant({ storage });
     const document = await repository.create<Document>(
@@ -209,7 +209,7 @@ describe("AdamantRepository", () => {
       { title: "Draft", template: { text: "Net 30" }, note: "" },
       { actor: "template", reason: "initial render" },
     );
-    const staleHeads = (await document.read()).heads;
+    const staleAmHeads = (await document.read()).amHeads;
     await document.change(
       { actor: "alice", reason: "rename" },
       (draft) => {
@@ -225,7 +225,7 @@ describe("AdamantRepository", () => {
           callbackRan = true;
           draft.title = "Old plan";
         },
-        { expectedHeads: staleHeads },
+        { amExpectedHeads: staleAmHeads },
       ),
     ).rejects.toBeInstanceOf(ConcurrentWriteError);
     expect(callbackRan).toBe(false);
@@ -238,18 +238,20 @@ describe("AdamantRepository", () => {
       { title: "Draft", template: { text: "Net 30" }, note: "" },
       { actor: "template", reason: "initial render" },
     );
-    const head = (await document.read()).heads[0]!;
-    const duplicateHeads = [head, head] as Heads;
+    const amHead = (await document.read()).amHeads[0]!;
+    const duplicateAmHeads = [amHead, amHead] as AmHeads;
 
     const result = await document.change(
       { actor: "alice", reason: "rename" },
       (draft) => {
         draft.title = "Final";
       },
-      { expectedHeads: duplicateHeads },
+      { amExpectedHeads: duplicateAmHeads },
     );
     expect(result.kind).toBe("committed");
-    expect((await document.read({ heads: duplicateHeads })).heads).toEqual([head]);
+    expect((await document.read({ amHeads: duplicateAmHeads })).amHeads).toEqual([
+      amHead,
+    ]);
   });
 
   test("exports raw changes with their metadata", async () => {
@@ -260,7 +262,7 @@ describe("AdamantRepository", () => {
       { title: "Draft", template: { text: "Net 30" }, note: "" },
       { actor: "template", reason: "initial render" },
     );
-    const initialHeads = (await document.read()).heads;
+    const initialAmHeads = (await document.read()).amHeads;
     await document.change(
       { actor: "alice", reason: "rename" },
       (draft) => {
@@ -275,7 +277,7 @@ describe("AdamantRepository", () => {
       "rename",
     ]);
 
-    const since = await document.exportChanges({ since: initialHeads });
+    const since = await document.exportChanges({ amSinceHeads: initialAmHeads });
     expect(since.changes).toHaveLength(1);
     expect(since.changes[0]!.metadata.reason).toBe("rename");
   });
@@ -288,7 +290,7 @@ describe("AdamantRepository", () => {
       { title: "Draft", template: { text: "Net 30" }, note: "" },
       { actor: "template", reason: "initial render" },
     );
-    const initialHeads = (await source.read()).heads;
+    const initialAmHeads = (await source.read()).amHeads;
     const initialBundle = await source.exportChanges();
     const initialStored = await sourceStorage.load("contract-1");
     if (initialStored === null) throw new Error("missing source document");
@@ -298,8 +300,8 @@ describe("AdamantRepository", () => {
       kind: "create",
       documentId: "contract-1",
       lineage: initialStored.lineage,
-      bytes: initialStored.bytes,
-      heads: initialStored.heads,
+      amDocumentBytes: initialStored.amDocumentBytes,
+      amHeads: initialStored.amHeads,
       changeRecords: initialBundle.changes,
     });
     const target = await createAdamant({ storage: targetStorage }).open<Document>(
@@ -312,18 +314,18 @@ describe("AdamantRepository", () => {
         draft.title = "Final";
       },
     );
-    const incremental = await source.exportChanges({ since: initialHeads });
+    const incremental = await source.exportChanges({ amSinceHeads: initialAmHeads });
     const targetSnapshot = await target.applyChanges(incremental);
 
     expect(targetSnapshot.value.title).toBe("Final");
-    const importedHash = incremental.changes[0]!.hash;
-    expect((await target.changeInfo(importedHash))?.metadata).toEqual({
+    const importedAmChangeHash = incremental.changes[0]!.amChangeHash;
+    expect((await target.changeInfo(importedAmChangeHash))?.metadata).toEqual({
       actor: "alice",
       reason: "rename",
     });
 
     const repeated = await target.applyChanges(incremental);
-    expect(repeated.heads).toEqual(targetSnapshot.heads);
+    expect(repeated.amHeads).toEqual(targetSnapshot.amHeads);
 
     const poisoned = {
       ...incremental,
@@ -335,7 +337,7 @@ describe("AdamantRepository", () => {
     await expect(target.applyChanges(poisoned)).rejects.toBeInstanceOf(
       MetadataConflictError,
     );
-    expect((await target.changeInfo(importedHash))?.metadata.actor).toBe("alice");
+    expect((await target.changeInfo(importedAmChangeHash))?.metadata.actor).toBe("alice");
 
     await source.change(
       { actor: "alice", reason: "add note" },
@@ -343,11 +345,11 @@ describe("AdamantRepository", () => {
         draft.note = "Call the customer";
       },
     );
-    const mixed = await source.exportChanges({ since: initialHeads });
+    const mixed = await source.exportChanges({ amSinceHeads: initialAmHeads });
     const mixedWithPoisonedExisting = {
       ...mixed,
       changes: mixed.changes.map((change) =>
-        change.hash === importedHash
+        change.amChangeHash === importedAmChangeHash
           ? {
               ...change,
               metadata: { actor: "mallory", reason: "rewrite history" },
@@ -377,17 +379,17 @@ describe("AdamantRepository", () => {
       kind: "create",
       documentId: "contract-1",
       lineage: stored.lineage,
-      bytes: stored.bytes,
-      heads: stored.heads,
+      amDocumentBytes: stored.amDocumentBytes,
+      amHeads: stored.amHeads,
       changeRecords: [],
     });
     const target = await createAdamant({ storage: targetStorage }).open<Document>(
       "contract-1",
     );
-    expect(await target.changeInfo(bundle.changes[0]!.hash)).toBeNull();
+    expect(await target.changeInfo(bundle.changes[0]!.amChangeHash)).toBeNull();
 
     await target.applyChanges(bundle);
-    expect((await target.changeInfo(bundle.changes[0]!.hash))?.metadata.reason).toBe(
+    expect((await target.changeInfo(bundle.changes[0]!.amChangeHash))?.metadata.reason).toBe(
       "initial render",
     );
   });
@@ -421,7 +423,7 @@ describe("AdamantRepository", () => {
       { title: "Draft", template: { text: "Net 30" }, note: "" },
       { actor: "template", reason: "initial" },
     );
-    const rootHeads = (await source.read()).heads;
+    const rootAmHeads = (await source.read()).amHeads;
     const initialStored = await sourceStorage.load("contract-1");
     const initialBundle = await source.exportChanges();
     if (initialStored === null) throw new Error("missing source document");
@@ -439,7 +441,7 @@ describe("AdamantRepository", () => {
       },
     );
     const ready = await source.changeAt(
-      rootHeads,
+      rootAmHeads,
       { actor: "template", reason: "independent branch" },
       (draft) => {
         draft.template.text = "Net 45";
@@ -452,13 +454,19 @@ describe("AdamantRepository", () => {
     ) {
       throw new Error("expected commits");
     }
-    const byHash = new Map(
-      (await source.exportChanges()).changes.map((change) => [change.hash, change]),
+    const byAmChangeHash = new Map(
+      (await source.exportChanges()).changes.map((change) => [
+        change.amChangeHash,
+        change,
+      ]),
     );
     const partialBundle = {
       documentId: initialBundle.documentId,
       lineage: initialBundle.lineage,
-      changes: [byHash.get(ready.change.hash)!, byHash.get(orphan.change.hash)!],
+      changes: [
+        byAmChangeHash.get(ready.change.amChangeHash)!,
+        byAmChangeHash.get(orphan.change.amChangeHash)!,
+      ],
     };
 
     const targetStorage = new InMemoryStorage<Metadata>();
@@ -466,8 +474,8 @@ describe("AdamantRepository", () => {
       kind: "create",
       documentId: "contract-1",
       lineage: initialStored.lineage,
-      bytes: initialStored.bytes,
-      heads: initialStored.heads,
+      amDocumentBytes: initialStored.amDocumentBytes,
+      amHeads: initialStored.amHeads,
       changeRecords: initialBundle.changes,
     });
     const target = await createAdamant({ storage: targetStorage }).open<Document>(
@@ -483,32 +491,32 @@ describe("AdamantRepository", () => {
       note: "",
     });
     expect(
-      await targetStorage.loadChangeMetadata("contract-1", [
-        ready.change.hash,
-        orphan.change.hash,
+      await targetStorage.loadChangeSidecars("contract-1", [
+        ready.change.amChangeHash,
+        orphan.change.amChangeHash,
       ]),
     ).toEqual([]);
   });
 
-  test("rejects duplicate metadata rows returned by an adapter", async () => {
-    class DuplicateMetadataStorage extends InMemoryStorage<Metadata> {
-      override async loadChangeMetadata(
+  test("rejects duplicate sidecars returned by an adapter", async () => {
+    class DuplicateSidecarStorage extends InMemoryStorage<Metadata> {
+      override async loadChangeSidecars(
         documentId: string,
-        hashes: readonly ChangeHash[],
-      ): Promise<readonly StoredChangeMetadata<Metadata>[]> {
-        const records = await super.loadChangeMetadata(documentId, hashes);
+        amChangeHashes: readonly AmChangeHash[],
+      ): Promise<readonly StoredChangeSidecar<Metadata>[]> {
+        const records = await super.loadChangeSidecars(documentId, amChangeHashes);
         return records.length === 0 ? records : [...records, records[0]!];
       }
     }
 
-    const storage = new DuplicateMetadataStorage();
+    const storage = new DuplicateSidecarStorage();
     const document = await createAdamant({ storage }).create<Document>(
       "contract-1",
       { title: "Draft", template: { text: "Net 30" }, note: "" },
       { actor: "template", reason: "initial" },
     );
-    const hash = (await document.read()).heads[0]!;
-    await expect(document.changeInfo(hash)).rejects.toBeInstanceOf(
+    const amChangeHash = (await document.read()).amHeads[0]!;
+    await expect(document.changeInfo(amChangeHash)).rejects.toBeInstanceOf(
       StorageIntegrityError,
     );
   });

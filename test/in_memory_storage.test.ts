@@ -4,25 +4,33 @@ import {
   ConcurrentWriteError,
   InMemoryStorage,
   MetadataConflictError,
-  asChangeHash,
+  asAmChangeHash,
+  asBatchId,
   asDocumentLineage,
 } from "../src/index.js";
+
+const standalone = { kind: "standalone" } as const;
 
 describe("InMemoryStorage", () => {
   test("compare-and-swap allows exactly one writer from the same heads", async () => {
     const storage = new InMemoryStorage<{ actor: string }>();
-    const root = asChangeHash("root");
-    const left = asChangeHash("left");
-    const right = asChangeHash("right");
+    const amRootChangeHash = asAmChangeHash("root");
+    const amLeftChangeHash = asAmChangeHash("left");
+    const amRightChangeHash = asAmChangeHash("right");
     const lineage = asDocumentLineage("lineage");
     await storage.commit({
       kind: "create",
       documentId: "doc",
       lineage,
-      bytes: new Uint8Array([0]),
-      heads: [root],
+      amDocumentBytes: new Uint8Array([0]),
+      amHeads: [amRootChangeHash],
       changeRecords: [
-        { hash: root, bytes: new Uint8Array([1]), metadata: { actor: "root" } },
+        {
+          amChangeHash: amRootChangeHash,
+          amChangeBytes: new Uint8Array([1]),
+          metadata: { actor: "root" },
+          group: standalone,
+        },
       ],
     });
 
@@ -31,22 +39,32 @@ describe("InMemoryStorage", () => {
         kind: "update",
         documentId: "doc",
         lineage,
-        expectedHeads: [root],
-        bytes: new Uint8Array([1]),
-        heads: [left],
+        amExpectedHeads: [amRootChangeHash],
+        amDocumentBytes: new Uint8Array([1]),
+        amHeads: [amLeftChangeHash],
         changeRecords: [
-          { hash: left, bytes: new Uint8Array([2]), metadata: { actor: "left" } },
+          {
+            amChangeHash: amLeftChangeHash,
+            amChangeBytes: new Uint8Array([2]),
+            metadata: { actor: "left" },
+            group: standalone,
+          },
         ],
       }),
       storage.commit({
         kind: "update",
         documentId: "doc",
         lineage,
-        expectedHeads: [root],
-        bytes: new Uint8Array([2]),
-        heads: [right],
+        amExpectedHeads: [amRootChangeHash],
+        amDocumentBytes: new Uint8Array([2]),
+        amHeads: [amRightChangeHash],
         changeRecords: [
-          { hash: right, bytes: new Uint8Array([3]), metadata: { actor: "right" } },
+          {
+            amChangeHash: amRightChangeHash,
+            amChangeBytes: new Uint8Array([3]),
+            metadata: { actor: "right" },
+            group: standalone,
+          },
         ],
       }),
     ]);
@@ -54,20 +72,27 @@ describe("InMemoryStorage", () => {
     expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
     const rejected = results.find((result) => result.status === "rejected");
     expect(rejected?.reason).toBeInstanceOf(ConcurrentWriteError);
+    expect(rejected?.reason.details.amExpectedHeads).toEqual([amRootChangeHash]);
+    expect(rejected?.reason.details.amActualHeads).toHaveLength(1);
   });
 
   test("metadata collision leaves the complete prior state untouched", async () => {
     const storage = new InMemoryStorage<{ actor: string }>();
-    const root = asChangeHash("root");
+    const amRootChangeHash = asAmChangeHash("root");
     const lineage = asDocumentLineage("lineage");
     await storage.commit({
       kind: "create",
       documentId: "doc",
       lineage,
-      bytes: new Uint8Array([0]),
-      heads: [root],
+      amDocumentBytes: new Uint8Array([0]),
+      amHeads: [amRootChangeHash],
       changeRecords: [
-        { hash: root, bytes: new Uint8Array([1]), metadata: { actor: "root" } },
+        {
+          amChangeHash: amRootChangeHash,
+          amChangeBytes: new Uint8Array([1]),
+          metadata: { actor: "root" },
+          group: standalone,
+        },
       ],
     });
 
@@ -76,56 +101,267 @@ describe("InMemoryStorage", () => {
         kind: "update",
         documentId: "doc",
         lineage,
-        expectedHeads: [root],
-        bytes: new Uint8Array([9]),
-        heads: [asChangeHash("new")],
+        amExpectedHeads: [amRootChangeHash],
+        amDocumentBytes: new Uint8Array([9]),
+        amHeads: [asAmChangeHash("new")],
         changeRecords: [
           {
-            hash: root,
-            bytes: new Uint8Array([1]),
+            amChangeHash: amRootChangeHash,
+            amChangeBytes: new Uint8Array([1]),
             metadata: { actor: "impostor" },
+            group: standalone,
           },
         ],
       }),
     ).rejects.toBeInstanceOf(MetadataConflictError);
 
     expect(await storage.load("doc")).toEqual({
-      bytes: new Uint8Array([0]),
-      heads: [root],
+      amDocumentBytes: new Uint8Array([0]),
+      amHeads: [amRootChangeHash],
       lineage,
     });
-    expect(await storage.loadChangeMetadata("doc", [root])).toEqual([
-      { hash: root, metadata: { actor: "root" } },
+    expect(await storage.loadChangeSidecars("doc", [amRootChangeHash])).toEqual([
+      {
+        amChangeHash: amRootChangeHash,
+        metadata: { actor: "root" },
+        group: standalone,
+      },
+    ]);
+  });
+
+  test("a multi-record conflict leaves the document and every sidecar untouched", async () => {
+    const storage = new InMemoryStorage<{ actor: string }>();
+    const amRootChangeHash = asAmChangeHash("root");
+    const amFreshChangeHash = asAmChangeHash("fresh");
+    const amNextChangeHash = asAmChangeHash("next");
+    const lineage = asDocumentLineage("lineage");
+    await storage.commit({
+      kind: "create",
+      documentId: "doc",
+      lineage,
+      amDocumentBytes: new Uint8Array([0]),
+      amHeads: [amRootChangeHash],
+      changeRecords: [
+        {
+          amChangeHash: amRootChangeHash,
+          amChangeBytes: new Uint8Array([1]),
+          metadata: { actor: "root" },
+          group: standalone,
+        },
+      ],
+    });
+
+    await expect(
+      storage.commit({
+        kind: "update",
+        documentId: "doc",
+        lineage,
+        amExpectedHeads: [amRootChangeHash],
+        amDocumentBytes: new Uint8Array([9]),
+        amHeads: [amNextChangeHash],
+        changeRecords: [
+          {
+            amChangeHash: amFreshChangeHash,
+            amChangeBytes: new Uint8Array([2]),
+            metadata: { actor: "fresh" },
+            group: {
+              kind: "batch",
+              id: asBatchId("batch-1"),
+              index: 0,
+              size: 2,
+            },
+          },
+          {
+            amChangeHash: amRootChangeHash,
+            amChangeBytes: new Uint8Array([1]),
+            metadata: { actor: "impostor" },
+            group: standalone,
+          },
+        ],
+      }),
+    ).rejects.toBeInstanceOf(MetadataConflictError);
+
+    expect(await storage.load("doc")).toEqual({
+      amDocumentBytes: new Uint8Array([0]),
+      amHeads: [amRootChangeHash],
+      lineage,
+    });
+    expect(
+      await storage.loadChangeSidecars("doc", [amFreshChangeHash, amRootChangeHash]),
+    ).toEqual([
+      {
+        amChangeHash: amRootChangeHash,
+        metadata: { actor: "root" },
+        group: standalone,
+      },
+    ]);
+  });
+
+  test("batch membership is immutable and unique", async () => {
+    const storage = new InMemoryStorage<{ actor: string }>();
+    const amRootChangeHash = asAmChangeHash("root");
+    const lineage = asDocumentLineage("lineage");
+    const originalGroup = {
+      kind: "batch" as const,
+      id: asBatchId("batch-1"),
+      index: 0,
+      size: 1,
+    };
+    await storage.commit({
+      kind: "create",
+      documentId: "doc",
+      lineage,
+      amDocumentBytes: new Uint8Array([0]),
+      amHeads: [amRootChangeHash],
+      changeRecords: [
+        {
+          amChangeHash: amRootChangeHash,
+          amChangeBytes: new Uint8Array([1]),
+          metadata: { actor: "root" },
+          group: originalGroup,
+        },
+      ],
+    });
+
+    await expect(
+      storage.commit({
+        kind: "update",
+        documentId: "doc",
+        lineage,
+        amExpectedHeads: [amRootChangeHash],
+        amDocumentBytes: new Uint8Array([9]),
+        amHeads: [asAmChangeHash("next")],
+        changeRecords: [
+          {
+            amChangeHash: amRootChangeHash,
+            amChangeBytes: new Uint8Array([1]),
+            metadata: { actor: "root" },
+            group: standalone,
+          },
+        ],
+      }),
+    ).rejects.toBeInstanceOf(MetadataConflictError);
+
+    await expect(
+      storage.commit({
+        kind: "update",
+        documentId: "doc",
+        lineage,
+        amExpectedHeads: [amRootChangeHash],
+        amDocumentBytes: new Uint8Array([9]),
+        amHeads: [asAmChangeHash("duplicate-index")],
+        changeRecords: [
+          {
+            amChangeHash: asAmChangeHash("duplicate-index"),
+            amChangeBytes: new Uint8Array([2]),
+            metadata: { actor: "duplicate" },
+            group: originalGroup,
+          },
+        ],
+      }),
+    ).rejects.toBeInstanceOf(MetadataConflictError);
+
+    await expect(
+      storage.commit({
+        kind: "update",
+        documentId: "doc",
+        lineage,
+        amExpectedHeads: [amRootChangeHash],
+        amDocumentBytes: new Uint8Array([9]),
+        amHeads: [asAmChangeHash("inconsistent-size")],
+        changeRecords: [
+          {
+            amChangeHash: asAmChangeHash("inconsistent-size"),
+            amChangeBytes: new Uint8Array([3]),
+            metadata: { actor: "inconsistent" },
+            group: {
+              kind: "batch",
+              id: originalGroup.id,
+              index: 1,
+              size: 2,
+            },
+          },
+        ],
+      }),
+    ).rejects.toBeInstanceOf(MetadataConflictError);
+
+    expect(await storage.load("doc")).toEqual({
+      amDocumentBytes: new Uint8Array([0]),
+      amHeads: [amRootChangeHash],
+      lineage,
+    });
+    expect(await storage.loadChangeSidecars("doc", [amRootChangeHash])).toEqual([
+      {
+        amChangeHash: amRootChangeHash,
+        metadata: { actor: "root" },
+        group: originalGroup,
+      },
     ]);
   });
 
   test("clones values at every public boundary", async () => {
     const storage = new InMemoryStorage<{ labels: string[] }>();
-    const root = asChangeHash("root");
+    const amRootChangeHash = asAmChangeHash("root");
     const lineage = asDocumentLineage("lineage");
     const metadata = { labels: ["initial"] };
-    const bytes = new Uint8Array([1, 2, 3]);
+    const group = {
+      kind: "batch" as const,
+      id: asBatchId("batch-1"),
+      index: 0,
+      size: 1,
+    };
+    const amBytes = new Uint8Array([1, 2, 3]);
     await storage.commit({
       kind: "create",
       documentId: "doc",
       lineage,
-      bytes,
-      heads: [root],
-      changeRecords: [{ hash: root, bytes, metadata }],
+      amDocumentBytes: amBytes,
+      amHeads: [amRootChangeHash],
+      changeRecords: [
+        {
+          amChangeHash: amRootChangeHash,
+          amChangeBytes: amBytes,
+          metadata,
+          group,
+        },
+      ],
     });
-    bytes[0] = 9;
+    amBytes[0] = 9;
     metadata.labels.push("mutated");
+    group.index = 9;
 
     const loaded = await storage.load("doc");
-    const loadedMetadata = await storage.loadChangeMetadata("doc", [root]);
-    expect(loaded?.bytes).toEqual(new Uint8Array([1, 2, 3]));
-    expect(loadedMetadata[0]?.metadata.labels).toEqual(["initial"]);
+    const loadedSidecars = await storage.loadChangeSidecars("doc", [amRootChangeHash]);
+    expect(loaded?.amDocumentBytes).toEqual(new Uint8Array([1, 2, 3]));
+    expect(loadedSidecars[0]?.metadata.labels).toEqual(["initial"]);
+    expect(loadedSidecars[0]?.group).toEqual({
+      kind: "batch",
+      id: asBatchId("batch-1"),
+      index: 0,
+      size: 1,
+    });
 
-    loaded!.bytes[1] = 9;
-    loadedMetadata[0]!.metadata.labels.push("again");
-    expect((await storage.load("doc"))?.bytes).toEqual(new Uint8Array([1, 2, 3]));
-    expect((await storage.loadChangeMetadata("doc", [root]))[0]?.metadata.labels).toEqual([
+    loaded!.amDocumentBytes[1] = 9;
+    loadedSidecars[0]!.metadata.labels.push("again");
+    if (loadedSidecars[0]!.group.kind !== "batch") {
+      throw new Error("expected batch membership");
+    }
+    (loadedSidecars[0]!.group as { index: number }).index = 8;
+    expect((await storage.load("doc"))?.amDocumentBytes).toEqual(
+      new Uint8Array([1, 2, 3]),
+    );
+    expect(
+      (await storage.loadChangeSidecars("doc", [amRootChangeHash]))[0]?.metadata.labels,
+    ).toEqual([
       "initial",
     ]);
+    expect(
+      (await storage.loadChangeSidecars("doc", [amRootChangeHash]))[0]?.group,
+    ).toEqual({
+      kind: "batch",
+      id: asBatchId("batch-1"),
+      index: 0,
+      size: 1,
+    });
   });
 });

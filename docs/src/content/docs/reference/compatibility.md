@@ -58,6 +58,12 @@ import { Automerge, createAdamant } from "adamant";
 await document.change(metadata, (draft) => {
   Automerge.splice(draft, ["body"], 8, 0, "fast ");
 });
+
+await document.batch((batch) => {
+  batch.change(metadata, (draft) => {
+    Automerge.splice(draft, ["body"], 0, 0, "Solid. ");
+  });
+});
 ```
 
 Use this namespace for `splice`, marks, and other Automerge operations inside
@@ -76,11 +82,18 @@ An adapter stores two independently meaningful payloads:
 | Payload | Compatibility owner |
 | --- | --- |
 | Complete Automerge document bytes and raw change bytes | The JavaScript and Rust Automerge implementations. |
-| Application metadata keyed by change hash | The application's storage codec and schema. |
+| Application metadata and standalone-or-batch grouping keyed by change hash | Adamant's storage contract and the application's metadata codec. |
 
-Adamant does not rewrite metadata when Automerge is upgraded. Applications are
+Adamant does not rewrite sidecars when Automerge is upgraded. Applications are
 responsible for keeping their metadata codec capable of reading existing rows
 and for defining durable equality when the same change record is applied again.
+Batch IDs are application-opaque correlation values; they do not affect
+Automerge's binary compatibility or causal graph.
+
+Adapters migrating rows written before grouping became required should decode a
+missing group as `{ kind: "standalone" }`. Do not infer batch membership from
+adjacent changes; only Adamant-created or faithfully imported batch sidecars
+carry that assertion.
 
 Document lineage is an Adamant identifier, not an Automerge version marker. It
 must remain stable for the life of a stored document. Recreating a document
@@ -97,8 +110,11 @@ updated. Before shipping an upgrade:
 3. mutate and save them through the new JavaScript package;
 4. run current and historical `blameAll` across text, maps, lists, conflicts,
    and Unicode surrogate pairs;
-5. round-trip full and incremental `ChangeBundle` values; and
-6. run the complete project check.
+5. create a multi-step batch, inspect each historical step, and verify its
+   grouping through `changeInfo()` and `blameAll()`;
+6. round-trip full and incremental `ChangeBundle` values, including grouping;
+   and
+7. run the complete project check.
 
 ```sh
 bun run check

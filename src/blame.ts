@@ -2,19 +2,22 @@ import { createRequire } from "node:module";
 
 import { decodeChangeInfo } from "./change_info.js";
 import { AdamantError, StorageIntegrityError } from "./errors.js";
+import type { StoredChangeSidecar } from "./storage.js";
 import {
-  asChangeHash,
-  asHeads,
+  asAmChangeHash,
+  asAmHeads,
+  type AmChangeHash,
+  type AmHeads,
   type Attribution,
   type BlameAllResult,
   type BlamedChange,
-  type ChangeHash,
-  type Heads,
   type TextBlameSpan,
   type ValueAddress,
   type ValueBlame,
 } from "./types.js";
 
+// NOTE(codex): These raw property names mirror the Rust/WASM wire format.
+// Translation into Adamant's amCamelCase public API happens below.
 interface RawPathMap {
   readonly kind: "map";
   readonly key: string;
@@ -66,23 +69,26 @@ interface RawBlameResult {
 }
 
 interface NativeModule {
-  blameAll(bytes: Uint8Array, heads?: readonly string[]): RawBlameResult;
+  blameAll(
+    amDocumentBytes: Uint8Array,
+    amHeads?: readonly string[],
+  ): RawBlameResult;
 }
 
 interface BlameSource<Metadata> {
   readonly id: string;
   load(): Promise<{
-    readonly bytes: Uint8Array;
-    readonly heads: Heads;
-    readonly changes: ReadonlyMap<ChangeHash, Uint8Array>;
+    readonly amDocumentBytes: Uint8Array;
+    readonly amHeads: AmHeads;
+    readonly amChanges: ReadonlyMap<AmChangeHash, Uint8Array>;
   }>;
-  loadMetadata(
-    hashes: readonly ChangeHash[],
-  ): Promise<ReadonlyMap<ChangeHash, Metadata>>;
+  loadChangeSidecars(
+    amChangeHashes: readonly AmChangeHash[],
+  ): Promise<ReadonlyMap<AmChangeHash, StoredChangeSidecar<Metadata>>>;
 }
 
 export interface BlameAllOptions {
-  readonly heads?: Heads;
+  readonly amHeads?: AmHeads;
 }
 
 let nativeModule: NativeModule | undefined;
@@ -102,26 +108,29 @@ function path(elements: readonly RawPathElement[]): readonly (string | number)[]
 
 function attribution(candidate: RawCandidate): Attribution {
   return {
-    operationId: candidate.operationId,
-    changeHash: asChangeHash(candidate.changeHash),
+    amOperationId: candidate.operationId,
+    amChangeHash: asAmChangeHash(candidate.changeHash),
     valueKind: candidate.valueKind,
   };
 }
 
-function valueAddress(raw: RawValueAddress, valuePath: readonly (string | number)[]): ValueAddress {
+function valueAddress(
+  raw: RawValueAddress,
+  valuePath: readonly (string | number)[],
+): ValueAddress {
   if (raw.kind === "map") {
     return {
       kind: "map",
-      objectId: raw.objectId,
+      amObjectId: raw.objectId,
       key: raw.key,
       path: valuePath,
     };
   }
   return {
     kind: "list",
-    objectId: raw.objectId,
+    amObjectId: raw.objectId,
     index: raw.index,
-    elementId: raw.elementId,
+    amElementId: raw.elementId,
     path: valuePath,
   };
 }
@@ -137,11 +146,11 @@ function valueBlame(raw: RawValueBlame): ValueBlame {
 
 function textSpan(raw: RawTextBlameSpan): TextBlameSpan {
   return {
-    objectId: raw.objectId,
+    amObjectId: raw.objectId,
     path: path(raw.path),
     start: raw.start,
     length: raw.length,
-    changeHash: asChangeHash(raw.changeHash),
+    amChangeHash: asAmChangeHash(raw.changeHash),
   };
 }
 
@@ -153,46 +162,53 @@ export async function computeBlameAll<Metadata>(
   let raw: RawBlameResult;
   try {
     raw = native().blameAll(
-      loaded.bytes,
-      options.heads === undefined ? undefined : [...asHeads(options.heads)],
+      loaded.amDocumentBytes,
+      options.amHeads === undefined
+        ? undefined
+        : [...asAmHeads(options.amHeads)],
     );
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : String(cause);
     throw new AdamantError(
       "BLAME_FAILED",
       `Unable to compute blame for document ${source.id}: ${message}`,
-      { documentId: source.id, heads: options.heads },
+      { documentId: source.id, amHeads: options.amHeads },
       { cause },
     );
   }
 
-  const hashes = raw.changeHashes.map(asChangeHash);
-  const metadata = await source.loadMetadata(hashes);
+  const amChangeHashes = raw.changeHashes.map(asAmChangeHash);
+  const sidecars = await source.loadChangeSidecars(amChangeHashes);
   const changes: Record<string, BlamedChange<Metadata>> = Object.create(null) as Record<
     string,
     BlamedChange<Metadata>
   >;
 
-  for (const hash of hashes) {
-    const bytes = loaded.changes.get(hash);
-    if (bytes === undefined) {
+  for (const amChangeHash of amChangeHashes) {
+    const amChangeBytes = loaded.amChanges.get(amChangeHash);
+    if (amChangeBytes === undefined) {
       throw new StorageIntegrityError(
-        `Blame referenced unknown Automerge change ${hash}`,
-        { documentId: source.id, changeHash: hash },
+        `Blame referenced unknown Automerge change ${amChangeHash}`,
+        { documentId: source.id, amChangeHash },
       );
     }
-    if (!metadata.has(hash)) {
-      changes[hash] = { status: "missing", hash };
+    const sidecar = sidecars.get(amChangeHash);
+    if (sidecar === undefined) {
+      changes[amChangeHash] = { status: "missing", amChangeHash };
       continue;
     }
-    changes[hash] = {
+    changes[amChangeHash] = {
       status: "present",
-      info: decodeChangeInfo(bytes, metadata.get(hash) as Metadata),
+      info: decodeChangeInfo(
+        amChangeBytes,
+        sidecar.metadata,
+        sidecar.group,
+      ),
     };
   }
 
   return {
-    heads: asHeads(raw.heads),
+    amHeads: asAmHeads(raw.heads),
     indexUnit: "utf16",
     values: raw.values.map(valueBlame),
     textSpans: raw.textSpans.map(textSpan),

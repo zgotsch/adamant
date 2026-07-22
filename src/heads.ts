@@ -1,6 +1,6 @@
-import type { Heads } from "./types.js";
+import type { AmHeads } from "./types.js";
 
-export function sameHeads(left: Heads, right: Heads): boolean {
+export function sameAmHeads(left: AmHeads, right: AmHeads): boolean {
   const leftSet = new Set(left);
   const rightSet = new Set(right);
   if (leftSet.size !== rightSet.size) return false;

@@ -1,30 +1,43 @@
 import type * as Automerge from "@automerge/automerge";
 
-declare const changeHashBrand: unique symbol;
+declare const amChangeHashBrand: unique symbol;
+declare const batchIdBrand: unique symbol;
 declare const documentLineageBrand: unique symbol;
 
 export type DocumentId = string;
+export type BatchId = string & { readonly [batchIdBrand]: true };
 export type DocumentLineage = string & {
   readonly [documentLineageBrand]: true;
 };
-export type ChangeHash = string & { readonly [changeHashBrand]: true };
-export type Heads = readonly ChangeHash[];
+export type AmChangeHash = string & { readonly [amChangeHashBrand]: true };
+export type AmHeads = readonly AmChangeHash[];
 /** Automerge documents have a plain-record root. Enforced at creation time. */
 export type DocumentData = object;
 
 export interface Snapshot<T extends DocumentData> {
   readonly value: Automerge.Doc<T>;
-  readonly heads: Heads;
+  readonly amHeads: AmHeads;
 }
 
+export type ChangeGroup =
+  | { readonly kind: "standalone" }
+  | {
+      readonly kind: "batch";
+      readonly id: BatchId;
+      /** Zero-based index among the batch's committed, non-noop changes. */
+      readonly index: number;
+      readonly size: number;
+    };
+
 export interface ChangeInfo<Metadata> {
-  readonly hash: ChangeHash;
-  readonly actorId: string;
-  readonly sequence: number;
-  readonly startOperation: number;
-  readonly dependencies: Heads;
-  readonly timestamp: number;
-  readonly message?: string;
+  readonly amChangeHash: AmChangeHash;
+  readonly amActorId: string;
+  readonly amActorSequence: number;
+  readonly amStartOperation: number;
+  readonly amDependencies: AmHeads;
+  readonly amTimestamp: number;
+  readonly amMessage?: string;
+  readonly group: ChangeGroup;
   readonly metadata: Metadata;
 }
 
@@ -37,21 +50,55 @@ export type MutationResult<T extends DocumentData, Metadata> =
       readonly kind: "committed";
       readonly snapshot: Snapshot<T>;
       readonly change: ChangeInfo<Metadata>;
-      /** The new branch heads from changeAt; current snapshot heads may also include other heads. */
-      readonly branchHeads?: Heads;
+      /** New Automerge branch heads from changeAt; current heads may also include other branches. */
+      readonly amBranchHeads?: AmHeads;
     };
 
 export interface ChangeOptions {
   /** Optional compare-and-swap precondition in addition to the storage adapter's atomic CAS. */
-  readonly expectedHeads?: Heads;
-  readonly message?: string;
-  /** Unix timestamp in seconds. Automerge defaults to the current time. */
-  readonly timestamp?: number;
+  readonly amExpectedHeads?: AmHeads;
+  readonly amMessage?: string;
+  /** Automerge Unix timestamp in seconds. Defaults to the current time. */
+  readonly amTimestamp?: number;
 }
 
+export type BatchChangeOptions = Omit<ChangeOptions, "amExpectedHeads">;
+
+export interface BatchOptions {
+  /** Optional precondition checked before any batch callback runs. */
+  readonly amExpectedHeads?: AmHeads;
+}
+
+export interface BatchInfo {
+  readonly id: BatchId;
+  readonly size: number;
+}
+
+export type NonEmptyReadonlyArray<Value> = readonly [Value, ...Value[]];
+
+export type BatchResult<
+  T extends DocumentData,
+  Metadata,
+  Value,
+> =
+  | {
+      readonly kind: "noop";
+      readonly value: Value;
+      readonly snapshot: Snapshot<T>;
+      readonly changes: readonly [];
+    }
+  | {
+      readonly kind: "committed";
+      readonly batch: BatchInfo;
+      readonly value: Value;
+      readonly snapshot: Snapshot<T>;
+      readonly changes: NonEmptyReadonlyArray<ChangeInfo<Metadata>>;
+    };
+
 export interface PersistedChange<Metadata> {
-  readonly hash: ChangeHash;
-  readonly bytes: Uint8Array;
+  readonly amChangeHash: AmChangeHash;
+  readonly amChangeBytes: Uint8Array;
+  readonly group: ChangeGroup;
   readonly metadata: Metadata;
 }
 
@@ -66,21 +113,21 @@ export type ValueKind = "scalar" | "map" | "list" | "text";
 export type ValueAddress =
   | {
       readonly kind: "map";
-      readonly objectId: string;
+      readonly amObjectId: string;
       readonly key: string;
       readonly path: readonly (string | number)[];
     }
   | {
       readonly kind: "list";
-      readonly objectId: string;
+      readonly amObjectId: string;
       readonly index: number;
-      readonly elementId: string;
+      readonly amElementId: string;
       readonly path: readonly (string | number)[];
     };
 
 export interface Attribution {
-  readonly operationId: string;
-  readonly changeHash: ChangeHash;
+  readonly amOperationId: string;
+  readonly amChangeHash: AmChangeHash;
   readonly valueKind: ValueKind;
 }
 
@@ -91,11 +138,11 @@ export interface ValueBlame {
 }
 
 export interface TextBlameSpan {
-  readonly objectId: string;
+  readonly amObjectId: string;
   readonly path: readonly (string | number)[];
   readonly start: number;
   readonly length: number;
-  readonly changeHash: ChangeHash;
+  readonly amChangeHash: AmChangeHash;
 }
 
 export type BlamedChange<Metadata> =
@@ -105,11 +152,11 @@ export type BlamedChange<Metadata> =
     }
   | {
       readonly status: "missing";
-      readonly hash: ChangeHash;
+      readonly amChangeHash: AmChangeHash;
     };
 
 export interface BlameAllResult<Metadata> {
-  readonly heads: Heads;
+  readonly amHeads: AmHeads;
   /** Offsets match JavaScript String indexes. */
   readonly indexUnit: "utf16";
   readonly values: readonly ValueBlame[];
@@ -117,14 +164,18 @@ export interface BlameAllResult<Metadata> {
   readonly changes: Readonly<Record<string, BlamedChange<Metadata>>>;
 }
 
-export function asChangeHash(hash: string): ChangeHash {
-  return hash as ChangeHash;
+export function asAmChangeHash(amChangeHash: string): AmChangeHash {
+  return amChangeHash as AmChangeHash;
+}
+
+export function asBatchId(id: string): BatchId {
+  return id as BatchId;
 }
 
 export function asDocumentLineage(lineage: string): DocumentLineage {
   return lineage as DocumentLineage;
 }
 
-export function asHeads(heads: readonly string[]): Heads {
-  return [...new Set(heads)].sort().map(asChangeHash);
+export function asAmHeads(amHeads: readonly string[]): AmHeads {
+  return [...new Set(amHeads)].sort().map(asAmChangeHash);
 }

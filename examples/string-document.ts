@@ -3,7 +3,7 @@ import {
   InMemoryStorage,
   createAdamant,
   type BlameAllResult,
-  type ChangeHash,
+  type AmChangeHash,
 } from "adamant";
 
 interface Document {
@@ -35,7 +35,7 @@ interface ChangeMetadata {
   readonly actor: Actor;
   readonly intent: string;
   readonly sources: readonly Source[];
-  readonly derivedFrom: readonly ChangeHash[];
+  readonly derivedFrom: readonly AmChangeHash[];
 }
 
 function actorLabel(actor: Actor): string {
@@ -48,13 +48,13 @@ function sourceLabel(source: Source): string {
 
 function printBodyBlame(
   body: string,
-  blame: BlameAllResult<ChangeMetadata>,
+  amBlame: BlameAllResult<ChangeMetadata>,
 ): void {
   console.log("Visible blame:");
-  for (const span of blame.textSpans.filter(
+  for (const span of amBlame.textSpans.filter(
     (candidate) => candidate.path.length === 1 && candidate.path[0] === "body",
   )) {
-    const blamedChange = blame.changes[span.changeHash];
+    const blamedChange = amBlame.changes[span.amChangeHash];
     const text = body.slice(span.start, span.start + span.length);
     if (blamedChange === undefined || blamedChange.status === "missing") {
       console.log(`  ${span.start}:${span.start + span.length} ${JSON.stringify(text)} (missing)`);
@@ -81,19 +81,19 @@ const document = await adamant.create<Document>(
     sources: [],
     derivedFrom: [],
   },
-  { message: "Bootstrap string document" },
+  { amMessage: "Bootstrap string document" },
 );
-const bootstrapHeads = (await document.read()).heads;
+const amBootstrapHeads = (await document.read()).amHeads;
 
 // All three splices are one atomic Automerge change. The intermediate value
 // temporarily lacks the domain's final newline, but only the final value is
 // persisted and observable.
-const authored = await document.change(
+const amAuthoredResult = await document.change(
   {
     actor: { type: "template", id: "payment-terms", version: 3 },
     intent: "Author payment terms",
     sources: [{ type: "contract-template", id: "payment-terms", version: 3 }],
-    derivedFrom: bootstrapHeads,
+    derivedFrom: amBootstrapHeads,
   },
   (draft) => {
     Automerge.splice(draft, ["body"], 0, 1, "");
@@ -101,44 +101,44 @@ const authored = await document.change(
     Automerge.splice(draft, ["body"], 0, 0, sentence);
     Automerge.splice(draft, ["body"], sentence.length, 0, "\n");
   },
-  { message: "Author payment terms" },
+  { amMessage: "Author payment terms" },
 );
-if (authored.kind !== "committed") throw new Error("Expected authored change");
-const authoredHeads = authored.snapshot.heads;
+if (amAuthoredResult.kind !== "committed") throw new Error("Expected authored change");
+const amAuthoredHeads = amAuthoredResult.snapshot.amHeads;
 
-const termsStart = authored.snapshot.value.body.indexOf("30");
+const termsStart = amAuthoredResult.snapshot.value.body.indexOf("30");
 if (termsStart < 0) throw new Error("Expected authored payment terms");
 
-const revised = await document.change(
+const amRevisedResult = await document.change(
   {
     actor: { type: "user", id: "reviewer" },
     intent: "Extend payment terms",
     sources: [{ type: "crm-field", id: "payment-days", version: 7 }],
-    derivedFrom: [authored.change.hash],
+    derivedFrom: [amAuthoredResult.change.amChangeHash],
   },
   (draft) => {
     Automerge.splice(draft, ["body"], termsStart, 2, "45");
   },
   {
-    expectedHeads: authoredHeads,
-    message: "Change payment days to 45",
+    amExpectedHeads: amAuthoredHeads,
+    amMessage: "Change payment days to 45",
   },
 );
-if (revised.kind !== "committed") throw new Error("Expected revision change");
-const revisionDiff = await document.diff(authoredHeads, {
-  to: revised.snapshot.heads,
+if (amRevisedResult.kind !== "committed") throw new Error("Expected revision change");
+const amRevisionDiff = await document.diff(amAuthoredHeads, {
+  amToHeads: amRevisedResult.snapshot.amHeads,
 });
 
 // Start a proposal from the authored version while retaining the later main
-// revision. `branchHeads` identifies the proposal-only view; the current
+// revision. `amBranchHeads` identifies the proposal-only view; the current
 // snapshot combines both branches.
-const proposal = await document.changeAt(
-  authoredHeads,
+const amProposalResult = await document.changeAt(
+  amAuthoredHeads,
   {
     actor: { type: "user", id: "bob" },
     intent: "Add alternative wording",
     sources: [],
-    derivedFrom: [authored.change.hash],
+    derivedFrom: [amAuthoredResult.change.amChangeHash],
   },
   (draft) => {
     Automerge.splice(
@@ -149,16 +149,16 @@ const proposal = await document.changeAt(
       "\nProposal: Payment is due in 60 days.",
     );
   },
-  { message: "Add payment proposal" },
+  { amMessage: "Add payment proposal" },
 );
-if (proposal.kind !== "committed" || proposal.branchHeads === undefined) {
+if (amProposalResult.kind !== "committed" || amProposalResult.amBranchHeads === undefined) {
   throw new Error("Expected proposal branch");
 }
 
-const historical = await document.read({ heads: authoredHeads });
-const proposalOnly = await document.read({ heads: proposal.branchHeads });
-const merged = await document.read();
-const blame = await document.blameAll();
+const amHistoricalSnapshot = await document.read({ amHeads: amAuthoredHeads });
+const amProposalOnlySnapshot = await document.read({ amHeads: amProposalResult.amBranchHeads });
+const amMergedSnapshot = await document.read();
+const amBlame = await document.blameAll();
 
 const expectedAuthored = "Payment is due in 30 days.\n";
 const expectedRevised = "Payment is due in 45 days.\n";
@@ -166,17 +166,17 @@ const expectedProposal =
   "Payment is due in 30 days.\nProposal: Payment is due in 60 days.\n";
 const expectedMerged =
   "Payment is due in 45 days.\nProposal: Payment is due in 60 days.\n";
-if (historical.value.body !== expectedAuthored) throw new Error("Historical view drifted");
-if (revised.snapshot.value.body !== expectedRevised) throw new Error("Revision drifted");
-if (proposalOnly.value.body !== expectedProposal) throw new Error("Proposal view drifted");
-if (merged.value.body !== expectedMerged) throw new Error("Merged view drifted");
-if (merged.heads.length !== 2) throw new Error("Expected two concurrent heads");
+if (amHistoricalSnapshot.value.body !== expectedAuthored) throw new Error("Historical view drifted");
+if (amRevisedResult.snapshot.value.body !== expectedRevised) throw new Error("Revision drifted");
+if (amProposalOnlySnapshot.value.body !== expectedProposal) throw new Error("Proposal view drifted");
+if (amMergedSnapshot.value.body !== expectedMerged) throw new Error("Merged view drifted");
+if (amMergedSnapshot.amHeads.length !== 2) throw new Error("Expected two concurrent heads");
 
-const replacementSpan = blame.textSpans.find(
-  (span) => merged.value.body.slice(span.start, span.start + span.length) === "45",
+const replacementSpan = amBlame.textSpans.find(
+  (span) => amMergedSnapshot.value.body.slice(span.start, span.start + span.length) === "45",
 );
 if (replacementSpan === undefined) throw new Error("Expected replacement blame span");
-const replacementChange = blame.changes[replacementSpan.changeHash];
+const replacementChange = amBlame.changes[replacementSpan.amChangeHash];
 if (
   replacementChange === undefined ||
   replacementChange.status !== "present" ||
@@ -185,9 +185,9 @@ if (
   throw new Error("Expected CRM-backed replacement provenance");
 }
 
-console.log("Committed main:\n" + revised.snapshot.value.body);
-console.log("Historical revision:\n" + historical.value.body);
-console.log("Proposal branch:\n" + proposalOnly.value.body);
-console.log("Merged current:\n" + merged.value.body);
-console.log("Revision diff:", JSON.stringify(revisionDiff, null, 2));
-printBodyBlame(merged.value.body, blame);
+console.log("Committed main:\n" + amRevisedResult.snapshot.value.body);
+console.log("Historical revision:\n" + amHistoricalSnapshot.value.body);
+console.log("Proposal branch:\n" + amProposalOnlySnapshot.value.body);
+console.log("Merged current:\n" + amMergedSnapshot.value.body);
+console.log("Revision diff:", JSON.stringify(amRevisionDiff, null, 2));
+printBodyBlame(amMergedSnapshot.value.body, amBlame);

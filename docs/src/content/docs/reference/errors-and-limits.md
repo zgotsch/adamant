@@ -27,16 +27,16 @@ import {
 } from "adamant";
 
 async function rename(
-  document: AdamantDocument<{ title: string }, { actorId: string }>,
-  expectedHeads: Awaited<ReturnType<typeof document.read>>["heads"],
+  document: AdamantDocument<{ title: string }, { authorId: string }>,
+  amExpectedHeads: Awaited<ReturnType<typeof document.read>>["amHeads"],
 ) {
   try {
     return await document.change(
-      { actorId: "alice" },
+      { authorId: "alice" },
       (draft) => {
         draft.title = "Revised title";
       },
-      { expectedHeads },
+      { amExpectedHeads },
     );
   } catch (error) {
     if (error instanceof ConcurrentWriteError) {
@@ -57,14 +57,15 @@ async function rename(
 | --- | --- | --- |
 | `DOCUMENT_EXISTS` | `DocumentExistsError` | A create targets an existing document ID. Storage adapters enforce this atomically. |
 | `DOCUMENT_NOT_FOUND` | `DocumentNotFoundError` | A repository operation loads an unknown document ID. |
-| `CONCURRENT_WRITE` | `ConcurrentWriteError` | Caller `expectedHeads` are stale, or storage update CAS fails. Details include `documentId`, `expectedHeads`, and `actualHeads`. |
-| `STORAGE_INTEGRITY` | `StorageIntegrityError` | Stored bytes, heads, lineage, metadata results, or an expected local change violate Adamant's invariants. Details depend on the failed check. |
-| `METADATA_CONFLICT` | `MetadataConflictError` | Existing metadata for a document/change hash differs from a repeated write. Metadata is immutable. |
+| `CONCURRENT_WRITE` | `ConcurrentWriteError` | Caller `amExpectedHeads` are stale, or storage update CAS fails. Details include `documentId`, `amExpectedHeads`, and `amActualHeads`. |
+| `STORAGE_INTEGRITY` | `StorageIntegrityError` | Stored bytes, heads, lineage, sidecar results, or an expected local change violate Adamant's invariants. Details depend on the failed check. |
+| `METADATA_CONFLICT` | `MetadataConflictError` | Existing metadata or grouping for a document/change hash differs from a repeated write, or batch membership conflicts with another stored change. The complete sidecar and batch ordering are immutable. |
 | `DOCUMENT_LINEAGE_MISMATCH` | `DocumentLineageMismatchError` | An update names a lineage different from the stored document. |
 | `INVALID_DOCUMENT` | `AdamantError` | The initial document root is not a plain object. |
 | `INVALID_METADATA` | `AdamantError` | Change metadata cannot be copied with `structuredClone`. |
 | `INVALID_BASE_HEADS` | `AdamantError` | `changeAt` receives an empty head set or heads outside the document. |
 | `INVALID_CHANGE_BUNDLE` | `AdamantError` | A bundle has the wrong ID/lineage, invalid or mismatched bytes, duplicate changes, another root, missing dependencies, or otherwise cannot advance valid history. |
+| `INVALID_BATCH` | `AdamantError` | A batch callback returns a thenable, a step callback returns a thenable, or a captured batch builder is used after the outer callback closes. |
 | `BLAME_FAILED` | `AdamantError` | The Rust/WASM provenance projection cannot load or traverse the requested document view. Details include the document ID and requested heads. |
 
 All concrete classes extend `AdamantError` and are exported from the package
@@ -75,7 +76,7 @@ root.
 Code that calls Adamant must still handle `unknown`. These failures can pass
 through without an `AdamantErrorCode`:
 
-- exceptions thrown by a `change` or `changeAt` callback;
+- exceptions thrown by a `change`, `changeAt`, or batch callback;
 - application-specific errors thrown by a storage adapter;
 - lower-level Automerge errors from loading, historical views, or diffs; and
 - runtime failures outside an Adamant boundary.
@@ -94,9 +95,13 @@ effects that are unsafe to execute twice. On `CONCURRENT_WRITE`:
 3. invoke a new mutation explicitly; and
 4. pass the newly read heads when stale plans must be rejected.
 
-Storage CAS remains required even when every caller supplies `expectedHeads`.
+Storage CAS remains required even when every caller supplies `amExpectedHeads`.
 The option rejects a stale plan before its callback; adapter CAS prevents lost
 writes between load and commit.
+
+For a batch, `amExpectedHeads` is checked before the outer callback and storage
+CAS covers the final document plus every staged sidecar. A stale write rejects
+the entire batch. Adamant does not rerun the outer callback or any step.
 
 ## Runtime and data limits
 
@@ -108,12 +113,16 @@ Adamant 0.1.0 is a technical spike with these explicit constraints:
   are rejected at creation.
 - Structured-cloneable metadata. A durable adapter may support a smaller value
   set according to its codec.
-- One serial writer per Automerge actor ID. Do not share an explicit `actorId`
+- One serial writer per Automerge actor ID. Do not share an explicit `amActorId`
   between concurrent processes.
 - Non-empty, document-local heads for `changeAt`, preserving a single creation
   root.
 - At most one new local Automerge change per `change` or `changeAt` call. A
   no-op writes neither metadata nor document state.
+- Batches are single-document and start only from current heads. Every non-noop
+  step is one change, and all final bytes and sidecars use one storage commit.
+- Batch callbacks are synchronous. There is no batch `changeAt`, plan/commit
+  lifecycle, domain validator, cross-document transaction, or automatic retry.
 - No built-in durable adapter. `InMemoryStorage` exists for tests and
   integration work and loses all state with the process.
 

@@ -10,38 +10,52 @@ import {
   DocumentNotFoundError,
   StorageIntegrityError,
 } from "./errors.js";
-import { sameHeads } from "./heads.js";
-import type { AdamantStorage, StoredChangeMetadata } from "./storage.js";
+import { sameAmHeads } from "./heads.js";
+import type { AdamantStorage, StoredChangeSidecar } from "./storage.js";
 import {
-  asChangeHash,
+  asAmChangeHash,
+  asAmHeads,
+  asBatchId,
   asDocumentLineage,
-  asHeads,
+  type AmChangeHash,
+  type AmHeads,
+  type BatchChangeOptions,
+  type BatchOptions,
+  type BatchResult,
   type ChangeBundle,
-  type ChangeHash,
+  type ChangeGroup,
   type ChangeInfo,
   type ChangeOptions,
   type BlameAllResult,
   type DocumentData,
   type DocumentId,
   type DocumentLineage,
-  type Heads,
   type MutationResult,
   type PersistedChange,
   type Snapshot,
 } from "./types.js";
 
-export type CreateOptions = Omit<ChangeOptions, "expectedHeads">;
+export type CreateOptions = Omit<ChangeOptions, "amExpectedHeads">;
 
 export interface ReadOptions {
-  readonly heads?: Heads;
+  readonly amHeads?: AmHeads;
 }
 
 export interface DiffOptions {
-  readonly to?: Heads;
+  readonly amToHeads?: AmHeads;
 }
 
 export interface ExportChangesOptions {
-  readonly since?: Heads;
+  readonly amSinceHeads?: AmHeads;
+}
+
+export interface ChangeBatch<T extends DocumentData, Metadata> {
+  /** Stage one historically addressable Automerge change in this batch. */
+  change(
+    metadata: Metadata,
+    callback: Automerge.ChangeFn<T>,
+    options?: BatchChangeOptions,
+  ): void;
 }
 
 export interface AdamantOptions<Metadata> {
@@ -50,30 +64,48 @@ export interface AdamantOptions<Metadata> {
    * One actor ID per serial writer. Never share an actor ID across concurrent
    * processes. A random actor is allocated for each repository by default.
    */
-  readonly actorId?: string;
+  readonly amActorId?: string;
 }
 
 interface LoadedDocument<T extends DocumentData> {
-  readonly doc: Automerge.Doc<T>;
-  readonly bytes: Uint8Array;
-  readonly heads: Heads;
+  readonly amDoc: Automerge.Doc<T>;
+  readonly amDocumentBytes: Uint8Array;
+  readonly amHeads: AmHeads;
   readonly lineage: DocumentLineage;
 }
 
-function automergeOptions<T>(options: ChangeOptions): Automerge.ChangeOptions<T> {
-  return {
-    ...(options.message === undefined ? {} : { message: options.message }),
-    ...(options.timestamp === undefined ? {} : { time: options.timestamp }),
-  };
+interface StagedChange<Metadata> {
+  readonly amChangeBytes: Uint8Array;
+  readonly metadata: Metadata;
 }
 
-function persistedChange<Metadata>(
-  bytes: Uint8Array,
-  metadata: Metadata,
-): PersistedChange<Metadata> {
-  let detachedMetadata: Metadata;
+const standaloneGroup: ChangeGroup = { kind: "standalone" };
+
+function invalidBatch(
+  message: string,
+  details: Readonly<Record<string, unknown>> = {},
+): AdamantError {
+  return new AdamantError("INVALID_BATCH", message, details);
+}
+
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+  return (
+    (typeof value === "object" || typeof value === "function") &&
+    value !== null &&
+    "then" in value &&
+    typeof value.then === "function"
+  );
+}
+
+function rejectThenable(value: unknown, message: string): void {
+  if (!isThenable(value)) return;
+  void Promise.resolve(value).catch(() => {});
+  throw invalidBatch(message);
+}
+
+function cloneMetadata<Metadata>(metadata: Metadata): Metadata {
   try {
-    detachedMetadata = structuredClone(metadata);
+    return structuredClone(metadata);
   } catch (cause) {
     throw new AdamantError(
       "INVALID_METADATA",
@@ -82,11 +114,195 @@ function persistedChange<Metadata>(
       { cause },
     );
   }
+}
+
+function cloneChangeGroup(
+  group: unknown,
+  invalid: () => Error,
+): ChangeGroup {
+  if (
+    typeof group === "object" &&
+    group !== null &&
+    "kind" in group &&
+    group.kind === "standalone"
+  ) {
+    return { kind: "standalone" };
+  }
+  if (
+    typeof group === "object" &&
+    group !== null &&
+    "kind" in group &&
+    group.kind === "batch" &&
+    "id" in group &&
+    typeof group.id === "string" &&
+    group.id.length > 0 &&
+    "index" in group &&
+    typeof group.index === "number" &&
+    Number.isSafeInteger(group.index) &&
+    group.index >= 0 &&
+    "size" in group &&
+    typeof group.size === "number" &&
+    Number.isSafeInteger(group.size) &&
+    group.size > 0 &&
+    group.index < group.size
+  ) {
+    return {
+      kind: "batch",
+      id: asBatchId(group.id),
+      index: group.index,
+      size: group.size,
+    };
+  }
+  throw invalid();
+}
+
+function assertCoherentChangeGroups(
+  records: readonly {
+    readonly amChangeHash: AmChangeHash;
+    readonly group: ChangeGroup;
+  }[],
+  invalid: (
+    message: string,
+    details: Readonly<Record<string, unknown>>,
+  ) => Error,
+): void {
+  const batchSizes = new Map<string, number>();
+  const batchIndexes = new Map<string, Map<number, AmChangeHash>>();
+
+  for (const record of records) {
+    if (record.group.kind !== "batch") continue;
+
+    const knownSize = batchSizes.get(record.group.id);
+    if (knownSize !== undefined && knownSize !== record.group.size) {
+      throw invalid(
+        `Batch ${record.group.id} has inconsistent sizes`,
+        {
+          batchId: record.group.id,
+          expectedSize: knownSize,
+          actualSize: record.group.size,
+        },
+      );
+    }
+    batchSizes.set(record.group.id, record.group.size);
+
+    const indexes =
+      batchIndexes.get(record.group.id) ?? new Map<number, AmChangeHash>();
+    const indexedHash = indexes.get(record.group.index);
+    if (indexedHash !== undefined) {
+      throw invalid(
+        `Batch ${record.group.id} has multiple changes at index ${record.group.index}`,
+        {
+          batchId: record.group.id,
+          batchIndex: record.group.index,
+          amChangeHashes: [indexedHash, record.amChangeHash],
+        },
+      );
+    }
+    indexes.set(record.group.index, record.amChangeHash);
+    batchIndexes.set(record.group.id, indexes);
+  }
+}
+
+function automergeOptions<T>(options: ChangeOptions): Automerge.ChangeOptions<T> {
   return {
-    hash: asChangeHash(Automerge.decodeChange(bytes).hash),
-    bytes: bytes.slice(),
-    metadata: detachedMetadata,
+    ...(options.amMessage === undefined ? {} : { message: options.amMessage }),
+    ...(options.amTimestamp === undefined ? {} : { time: options.amTimestamp }),
   };
+}
+
+function persistedChange<Metadata>(
+  amChangeBytes: Uint8Array,
+  metadata: Metadata,
+  group: ChangeGroup = standaloneGroup,
+): PersistedChange<Metadata> {
+  return {
+    amChangeHash: asAmChangeHash(Automerge.decodeChange(amChangeBytes).hash),
+    amChangeBytes: amChangeBytes.slice(),
+    group: cloneChangeGroup(group, () =>
+      invalidBatch("Adamant constructed an invalid change grouping"),
+    ),
+    metadata: cloneMetadata(metadata),
+  };
+}
+
+class ChangeBatchSession<T extends DocumentData, Metadata> {
+  #open = true;
+  #amDoc: Automerge.Doc<T>;
+  readonly #documentId: DocumentId;
+  readonly #changes: StagedChange<Metadata>[] = [];
+  readonly api: ChangeBatch<T, Metadata>;
+
+  constructor(documentId: DocumentId, amDoc: Automerge.Doc<T>) {
+    this.#documentId = documentId;
+    this.#amDoc = amDoc;
+    this.api = Object.freeze({
+      change: (
+        metadata: Metadata,
+        callback: Automerge.ChangeFn<T>,
+        options?: BatchChangeOptions,
+      ) => this.#change(metadata, callback, options),
+    });
+  }
+
+  #change(
+    metadata: Metadata,
+    callback: Automerge.ChangeFn<T>,
+    options: BatchChangeOptions = {},
+  ): void {
+    if (!this.#open) {
+      throw invalidBatch("A batch cannot be used after its callback returns", {
+        documentId: this.#documentId,
+      });
+    }
+    const detachedMetadata = cloneMetadata(metadata);
+    const amHeadsBefore = asAmHeads(Automerge.getHeads(this.#amDoc));
+    let callbackResult: unknown;
+    const updatedAmDoc = Automerge.change(
+      this.#amDoc,
+      automergeOptions(options),
+      (draft) => {
+        callbackResult = callback(draft);
+      },
+    );
+    rejectThenable(
+      callbackResult,
+      "Batch change callbacks must be synchronous",
+    );
+    this.#amDoc = updatedAmDoc;
+    const amHeads = asAmHeads(Automerge.getHeads(updatedAmDoc));
+    if (sameAmHeads(amHeads, amHeadsBefore)) return;
+
+    const amChangeBytes = Automerge.getLastLocalChange(updatedAmDoc);
+    if (amChangeBytes === undefined) {
+      throw new StorageIntegrityError(
+        "Automerge advanced a batch without exposing its new local change",
+        { documentId: this.#documentId },
+      );
+    }
+    const amChangeHash = asAmChangeHash(Automerge.decodeChange(amChangeBytes).hash);
+    if (!amHeads.includes(amChangeHash)) {
+      throw new StorageIntegrityError(
+        `Batch change ${amChangeHash} is not a current Automerge head after it was staged`,
+        { documentId: this.#documentId, amChangeHash, amHeads },
+      );
+    }
+    this.#changes.push({
+      amChangeBytes: amChangeBytes.slice(),
+      metadata: detachedMetadata,
+    });
+  }
+
+  finish(): {
+    readonly amDoc: Automerge.Doc<T>;
+    readonly changes: readonly StagedChange<Metadata>[];
+  } {
+    this.#open = false;
+    return { amDoc: this.#amDoc, changes: [...this.#changes] };
+  }
+
+  close(): void {
+    this.#open = false;
+  }
 }
 
 function assertPlainDocumentRoot(
@@ -126,31 +342,40 @@ function invalidBundle(
   );
 }
 
-function currentSnapshot<T extends DocumentData>(doc: Automerge.Doc<T>): Snapshot<T> {
+function currentSnapshot<T extends DocumentData>(
+  amDoc: Automerge.Doc<T>,
+): Snapshot<T> {
   return {
-    value: doc,
-    heads: asHeads(Automerge.getHeads(doc)),
+    value: amDoc,
+    amHeads: asAmHeads(Automerge.getHeads(amDoc)),
   };
 }
 
-function assertExpectedHeads(
+function assertAmExpectedHeads(
   documentId: DocumentId,
-  expected: Heads | undefined,
-  actual: Heads,
+  amExpectedHeads: AmHeads | undefined,
+  amActualHeads: AmHeads,
 ): void {
-  if (expected !== undefined && !sameHeads(expected, actual)) {
-    throw new ConcurrentWriteError(documentId, expected, actual);
+  if (
+    amExpectedHeads !== undefined &&
+    !sameAmHeads(amExpectedHeads, amActualHeads)
+  ) {
+    throw new ConcurrentWriteError(
+      documentId,
+      amExpectedHeads,
+      amActualHeads,
+    );
   }
 }
 
 export class AdamantRepository<Metadata> {
   readonly #storage: AdamantStorage<Metadata>;
-  readonly #actorId: string;
+  readonly #amActorId: string;
 
   constructor(options: AdamantOptions<Metadata>) {
     this.#storage = options.storage;
-    this.#actorId =
-      options.actorId ?? Automerge.getActorId(Automerge.init<DocumentData>());
+    this.#amActorId =
+      options.amActorId ?? Automerge.getActorId(Automerge.init<DocumentData>());
   }
 
   async create<T extends DocumentData>(
@@ -160,37 +385,38 @@ export class AdamantRepository<Metadata> {
     options: CreateOptions = {},
   ): Promise<AdamantDocument<T, Metadata>> {
     assertPlainDocumentRoot(documentId, initial);
-    let doc = Automerge.init<T>({ actor: this.#actorId });
-    doc = Automerge.change(doc, automergeOptions(options), (draft) => {
+    const detachedMetadata = cloneMetadata(metadata);
+    let amDoc = Automerge.init<T>({ actor: this.#amActorId });
+    amDoc = Automerge.change(amDoc, automergeOptions(options), (draft) => {
       Object.assign(draft, initial);
     });
 
-    let changeBytes = Automerge.getLastLocalChange(doc);
-    if (changeBytes === undefined) {
-      doc = Automerge.emptyChange(doc, automergeOptions(options));
-      changeBytes = Automerge.getLastLocalChange(doc);
+    let amChangeBytes = Automerge.getLastLocalChange(amDoc);
+    if (amChangeBytes === undefined) {
+      amDoc = Automerge.emptyChange(amDoc, automergeOptions(options));
+      amChangeBytes = Automerge.getLastLocalChange(amDoc);
     }
-    if (changeBytes === undefined) {
+    if (amChangeBytes === undefined) {
       throw new StorageIntegrityError("Automerge did not create an initial change", {
         documentId,
       });
     }
 
-    const heads = asHeads(Automerge.getHeads(doc));
+    const amHeads = asAmHeads(Automerge.getHeads(amDoc));
     const lineage = asDocumentLineage(randomUUID());
     await this.#storage.commit({
       kind: "create",
       documentId,
       lineage,
-      bytes: Automerge.save(doc),
-      heads,
-      changeRecords: [persistedChange(changeBytes, metadata)],
+      amDocumentBytes: Automerge.save(amDoc),
+      amHeads,
+      changeRecords: [persistedChange(amChangeBytes, detachedMetadata)],
     });
 
     return new AdamantDocument<T, Metadata>(
       documentId,
       this.#storage,
-      this.#actorId,
+      this.#amActorId,
     );
   }
 
@@ -200,7 +426,7 @@ export class AdamantRepository<Metadata> {
     const handle = new AdamantDocument<T, Metadata>(
       documentId,
       this.#storage,
-      this.#actorId,
+      this.#amActorId,
     );
     await handle.read();
     return handle;
@@ -214,25 +440,25 @@ export class AdamantRepository<Metadata> {
 export class AdamantDocument<T extends DocumentData, Metadata> {
   readonly id: DocumentId;
   readonly #storage: AdamantStorage<Metadata>;
-  readonly #actorId: string;
+  readonly #amActorId: string;
 
   constructor(
     documentId: DocumentId,
     storage: AdamantStorage<Metadata>,
-    actorId: string,
+    amActorId: string,
   ) {
     this.id = documentId;
     this.#storage = storage;
-    this.#actorId = actorId;
+    this.#amActorId = amActorId;
   }
 
   async read(options: ReadOptions = {}): Promise<Snapshot<T>> {
     const loaded = await this.#load();
-    if (options.heads === undefined) return currentSnapshot(loaded.doc);
-    const heads = asHeads(options.heads);
+    if (options.amHeads === undefined) return currentSnapshot(loaded.amDoc);
+    const amHeads = asAmHeads(options.amHeads);
     return {
-      value: Automerge.view(loaded.doc, [...heads]),
-      heads,
+      value: Automerge.view(loaded.amDoc, [...amHeads]),
+      amHeads,
     };
   }
 
@@ -242,24 +468,91 @@ export class AdamantDocument<T extends DocumentData, Metadata> {
     options: ChangeOptions = {},
   ): Promise<MutationResult<T, Metadata>> {
     const loaded = await this.#load();
-    assertExpectedHeads(this.id, options.expectedHeads, loaded.heads);
+    assertAmExpectedHeads(this.id, options.amExpectedHeads, loaded.amHeads);
+    const detachedMetadata = cloneMetadata(metadata);
 
-    const updated = Automerge.change(
-      loaded.doc,
+    const updatedAmDoc = Automerge.change(
+      loaded.amDoc,
       automergeOptions(options),
       callback,
     );
-    return this.#persistMutation(loaded, updated, metadata);
+    return this.#persistMutation(loaded, updatedAmDoc, detachedMetadata);
+  }
+
+  async batch<Result>(
+    callback: (batch: ChangeBatch<T, Metadata>) => Result,
+    options: BatchOptions = {},
+  ): Promise<BatchResult<T, Metadata, Result>> {
+    const loaded = await this.#load();
+    assertAmExpectedHeads(this.id, options.amExpectedHeads, loaded.amHeads);
+    const session = new ChangeBatchSession<T, Metadata>(this.id, loaded.amDoc);
+
+    let value: Result;
+    try {
+      value = callback(session.api);
+      rejectThenable(value, "Batch callbacks must be synchronous");
+    } catch (error) {
+      session.close();
+      throw error;
+    }
+    const staged = session.finish();
+    if (staged.changes.length === 0) {
+      return {
+        kind: "noop",
+        value,
+        snapshot: currentSnapshot(staged.amDoc),
+        changes: [],
+      };
+    }
+
+    const id = asBatchId(randomUUID());
+    const size = staged.changes.length;
+    const changes = staged.changes.map((change, index) =>
+      persistedChange(change.amChangeBytes, change.metadata, {
+        kind: "batch",
+        id,
+        index,
+        size,
+      }),
+    );
+    const amHeads = asAmHeads(Automerge.getHeads(staged.amDoc));
+    await this.#storage.commit({
+      kind: "update",
+      documentId: this.id,
+      lineage: loaded.lineage,
+      amExpectedHeads: loaded.amHeads,
+      amDocumentBytes: Automerge.save(staged.amDoc),
+      amHeads,
+      changeRecords: changes,
+    });
+
+    const infos = changes.map((change) =>
+      decodeChangeInfo(change.amChangeBytes, change.metadata, change.group),
+    );
+    const first = infos[0];
+    if (first === undefined) {
+      throw new StorageIntegrityError(
+        "A committed batch did not contain any changes",
+        { documentId: this.id, batchId: id },
+      );
+    }
+    return {
+      kind: "committed",
+      batch: { id, size },
+      value,
+      snapshot: currentSnapshot(staged.amDoc),
+      changes: [first, ...infos.slice(1)],
+    };
   }
 
   async changeAt(
-    baseHeads: Heads,
+    amBaseHeads: AmHeads,
     metadata: Metadata,
     callback: Automerge.ChangeFn<T>,
     options: ChangeOptions = {},
   ): Promise<MutationResult<T, Metadata>> {
-    const normalizedBaseHeads = asHeads(baseHeads);
-    if (normalizedBaseHeads.length === 0) {
+    const normalizedAmBaseHeads = asAmHeads(amBaseHeads);
+    if (normalizedAmBaseHeads.length === 0) {
       throw new AdamantError(
         "INVALID_BASE_HEADS",
         "changeAt requires at least one base head",
@@ -267,38 +560,44 @@ export class AdamantDocument<T extends DocumentData, Metadata> {
       );
     }
     const loaded = await this.#load();
-    assertExpectedHeads(this.id, options.expectedHeads, loaded.heads);
+    assertAmExpectedHeads(this.id, options.amExpectedHeads, loaded.amHeads);
+    const detachedMetadata = cloneMetadata(metadata);
 
     try {
-      Automerge.view(loaded.doc, [...normalizedBaseHeads]);
+      Automerge.view(loaded.amDoc, [...normalizedAmBaseHeads]);
     } catch (cause) {
       throw new AdamantError(
         "INVALID_BASE_HEADS",
         "The requested changeAt heads are not in this document",
-        { documentId: this.id, baseHeads: normalizedBaseHeads },
+        { documentId: this.id, amBaseHeads: normalizedAmBaseHeads },
         { cause },
       );
     }
-    const result = Automerge.changeAt(
-      loaded.doc,
-      [...normalizedBaseHeads],
+    const amChangeAtResult = Automerge.changeAt(
+      loaded.amDoc,
+      [...normalizedAmBaseHeads],
       automergeOptions(options),
       callback,
     );
     return this.#persistMutation(
       loaded,
-      result.newDoc,
-      metadata,
-      result.newHeads === null ? undefined : asHeads(result.newHeads),
+      amChangeAtResult.newDoc,
+      detachedMetadata,
+      amChangeAtResult.newHeads === null
+        ? undefined
+        : asAmHeads(amChangeAtResult.newHeads),
     );
   }
 
-  async diff(from: Heads, options: DiffOptions = {}): Promise<readonly Automerge.Patch[]> {
+  async diff(
+    amFromHeads: AmHeads,
+    options: DiffOptions = {},
+  ): Promise<readonly Automerge.Patch[]> {
     const loaded = await this.#load();
     return Automerge.diff(
-      loaded.doc,
-      [...asHeads(from)],
-      [...asHeads(options.to ?? loaded.heads)],
+      loaded.amDoc,
+      [...asAmHeads(amFromHeads)],
+      [...asAmHeads(options.amToHeads ?? loaded.amHeads)],
     );
   }
 
@@ -307,7 +606,8 @@ export class AdamantDocument<T extends DocumentData, Metadata> {
       {
         id: this.id,
         load: () => this.#loadForBlame(),
-        loadMetadata: (hashes) => this.#loadMetadata(hashes),
+        loadChangeSidecars: (amChangeHashes) =>
+          this.#loadChangeSidecars(amChangeHashes),
       },
       options,
     );
@@ -317,28 +617,36 @@ export class AdamantDocument<T extends DocumentData, Metadata> {
     options: ExportChangesOptions = {},
   ): Promise<ChangeBundle<Metadata>> {
     const loaded = await this.#load();
-    const bytes =
-      options.since === undefined
-        ? Automerge.getAllChanges(loaded.doc)
-        : Automerge.getChangesSince(loaded.doc, [...asHeads(options.since)]);
-    const hashes = bytes.map((change) =>
-      asChangeHash(Automerge.decodeChange(change).hash),
+    const amChangeBytes =
+      options.amSinceHeads === undefined
+        ? Automerge.getAllChanges(loaded.amDoc)
+        : Automerge.getChangesSince(loaded.amDoc, [
+            ...asAmHeads(options.amSinceHeads),
+          ]);
+    const amChangeHashes = amChangeBytes.map((amChangeBytes) =>
+      asAmChangeHash(Automerge.decodeChange(amChangeBytes).hash),
     );
-    const metadata = await this.#loadMetadata(hashes);
+    const sidecars = await this.#loadChangeSidecars(amChangeHashes);
 
     return {
       documentId: this.id,
       lineage: loaded.lineage,
-      changes: bytes.map((change, index) => {
-        const hash = hashes[index];
-        if (hash === undefined || !metadata.has(hash)) {
+      changes: amChangeBytes.map((amChangeBytes, index) => {
+        const amChangeHash = amChangeHashes[index];
+        const sidecar =
+          amChangeHash === undefined ? undefined : sidecars.get(amChangeHash);
+        if (amChangeHash === undefined || sidecar === undefined) {
           throw new AdamantError(
             "INVALID_CHANGE_BUNDLE",
-            `Cannot export change ${hash ?? "<unknown>"} without metadata`,
-            { documentId: this.id, changeHash: hash },
+            `Cannot export Automerge change ${amChangeHash ?? "<unknown>"} without its sidecar`,
+            { documentId: this.id, amChangeHash },
           );
         }
-        return persistedChange(change, metadata.get(hash) as Metadata);
+        return persistedChange(
+          amChangeBytes,
+          sidecar.metadata,
+          sidecar.group,
+        );
       }),
     };
   }
@@ -362,59 +670,161 @@ export class AdamantDocument<T extends DocumentData, Metadata> {
       );
     }
 
-    const existingHashes = new Set(
-      Automerge.getAllChanges(loaded.doc).map(
-        (change) => Automerge.decodeChange(change).hash,
+    const existingAmChangeHashes = new Set<AmChangeHash>(
+      Automerge.getAllChanges(loaded.amDoc).map(
+        (amChangeBytes) =>
+          asAmChangeHash(Automerge.decodeChange(amChangeBytes).hash),
       ),
     );
     const seen = new Set<string>();
     const additions: PersistedChange<Metadata>[] = [];
     const records: PersistedChange<Metadata>[] = [];
+    const amDependenciesByHash = new Map<AmChangeHash, AmHeads>();
 
     for (const change of bundle.changes) {
-      let decoded: ReturnType<typeof Automerge.decodeChange>;
+      let decodedAmChange: ReturnType<typeof Automerge.decodeChange>;
       try {
-        decoded = Automerge.decodeChange(change.bytes);
+        decodedAmChange = Automerge.decodeChange(change.amChangeBytes);
       } catch (cause) {
         throw invalidBundle(
           "Change bundle contains invalid Automerge bytes",
-          { documentId: this.id, claimedHash: change.hash },
+          { documentId: this.id, claimedAmChangeHash: change.amChangeHash },
           cause,
         );
       }
-      const decodedHash = decoded.hash;
-      if (decodedHash !== change.hash) {
+      const decodedAmChangeHash = asAmChangeHash(decodedAmChange.hash);
+      if (decodedAmChangeHash !== change.amChangeHash) {
         throw invalidBundle(
-          `Change bytes hash to ${decodedHash}, not ${change.hash}`,
-          { expectedHash: change.hash, actualHash: decodedHash },
+          `Automerge change bytes hash to ${decodedAmChangeHash}, not ${change.amChangeHash}`,
+          {
+            expectedAmChangeHash: change.amChangeHash,
+            actualAmChangeHash: decodedAmChangeHash,
+          },
         );
       }
-      if (seen.has(decodedHash)) {
+      if (seen.has(decodedAmChangeHash)) {
         throw invalidBundle(
-          `Change bundle contains ${decodedHash} more than once`,
-          { changeHash: decodedHash },
+          `Change bundle contains ${decodedAmChangeHash} more than once`,
+          { amChangeHash: decodedAmChangeHash },
         );
       }
-      seen.add(decodedHash);
-      if (!existingHashes.has(decodedHash) && decoded.deps.length === 0) {
+      seen.add(decodedAmChangeHash);
+      if (
+        !existingAmChangeHashes.has(decodedAmChangeHash) &&
+        decodedAmChange.deps.length === 0
+      ) {
         throw invalidBundle(
-          `Change ${decodedHash} would introduce a second document root`,
-          { documentId: this.id, changeHash: decodedHash },
+          `Automerge change ${decodedAmChangeHash} would introduce a second document root`,
+          { documentId: this.id, amChangeHash: decodedAmChangeHash },
         );
       }
-      const record = persistedChange(change.bytes, change.metadata);
+      const group = cloneChangeGroup(change.group, () =>
+        invalidBundle("Change bundle contains invalid batch membership", {
+          documentId: this.id,
+          amChangeHash: change.amChangeHash,
+        }),
+      );
+      const record = persistedChange(
+        change.amChangeBytes,
+        change.metadata,
+        group,
+      );
       records.push(record);
-      if (!existingHashes.has(decodedHash)) additions.push(record);
+      amDependenciesByHash.set(
+        record.amChangeHash,
+        asAmHeads(decodedAmChange.deps),
+      );
+      if (!existingAmChangeHashes.has(decodedAmChangeHash)) {
+        additions.push(record);
+      }
     }
 
-    if (records.length === 0) return currentSnapshot(loaded.doc);
+    if (records.length === 0) return currentSnapshot(loaded.amDoc);
+    assertCoherentChangeGroups(
+      records,
+      (message, details) =>
+        invalidBundle(message, { documentId: this.id, ...details }),
+    );
 
-    let updated = loaded.doc;
+    const incomingByHash = new Map(
+      records.map((record) => [record.amChangeHash, record] as const),
+    );
+    const externalAmDependencyHashes = new Set<AmChangeHash>();
+    for (const record of records) {
+      if (record.group.kind !== "batch") continue;
+      for (const amDependency of
+        amDependenciesByHash.get(record.amChangeHash) ?? []) {
+        if (!incomingByHash.has(amDependency)) {
+          externalAmDependencyHashes.add(amDependency);
+        }
+      }
+    }
+    const externalDependencies: ReadonlyMap<
+      AmChangeHash,
+      StoredChangeSidecar<Metadata>
+    > =
+      externalAmDependencyHashes.size === 0
+        ? new Map()
+        : await this.#loadChangeSidecars([...externalAmDependencyHashes]);
+    for (const record of records) {
+      const group = record.group;
+      if (group.kind !== "batch") continue;
+      const amDependencies =
+        amDependenciesByHash.get(record.amChangeHash) ?? [];
+      const sameBatchDependencies = amDependencies
+        .map(
+          (amChangeHash) =>
+            incomingByHash.get(amChangeHash) ??
+            externalDependencies.get(amChangeHash),
+        )
+        .filter(
+          (dependency) =>
+            dependency !== undefined &&
+            dependency.group.kind === "batch" &&
+            dependency.group.id === group.id,
+        );
+
+      if (group.index === 0) {
+        if (sameBatchDependencies.length !== 0) {
+          throw invalidBundle(
+            `First change in batch ${group.id} depends on another member of that batch`,
+            {
+              documentId: this.id,
+              batchId: group.id,
+              amChangeHash: record.amChangeHash,
+            },
+          );
+        }
+        continue;
+      }
+
+      const predecessor = sameBatchDependencies[0];
+      if (
+        sameBatchDependencies.length !== 1 ||
+        predecessor === undefined ||
+        predecessor.group.kind !== "batch" ||
+        predecessor.group.index !== group.index - 1 ||
+        predecessor.group.size !== group.size
+      ) {
+        throw invalidBundle(
+          `Batch ${group.id} change at index ${group.index} must directly depend on index ${group.index - 1}`,
+          {
+            documentId: this.id,
+            batchId: group.id,
+            batchIndex: group.index,
+            amChangeHash: record.amChangeHash,
+            amDependencies,
+          },
+        );
+      }
+    }
+
+    let updatedAmDoc = loaded.amDoc;
     if (additions.length > 0) {
       try {
-        [updated] = Automerge.applyChanges(
-          loaded.doc,
-          additions.map((change) => change.bytes.slice()),
+        [updatedAmDoc] = Automerge.applyChanges(
+          loaded.amDoc,
+          additions.map((change) => change.amChangeBytes.slice()),
         );
       } catch (cause) {
         throw invalidBundle(
@@ -425,25 +835,28 @@ export class AdamantDocument<T extends DocumentData, Metadata> {
       }
     }
 
-    const appliedHashes = new Set(
-      Automerge.getAllChanges(updated).map(
-        (change) => Automerge.decodeChange(change).hash,
+    const appliedAmChangeHashes = new Set(
+      Automerge.getAllChanges(updatedAmDoc).map(
+        (amChangeBytes) => Automerge.decodeChange(amChangeBytes).hash,
       ),
     );
-    const unapplied = additions
-      .map((change) => change.hash)
-      .filter((hash) => !appliedHashes.has(hash));
-    if (unapplied.length > 0) {
+    const unappliedAmChangeHashes = additions
+      .map((change) => change.amChangeHash)
+      .filter((amChangeHash) => !appliedAmChangeHashes.has(amChangeHash));
+    if (unappliedAmChangeHashes.length > 0) {
       throw invalidBundle(
-        "Change bundle has missing dependencies",
-        { documentId: this.id, unappliedChangeHashes: unapplied },
+        "Change bundle has missing Automerge dependencies",
+        { documentId: this.id, unappliedAmChangeHashes },
       );
     }
 
-    const heads = asHeads(Automerge.getHeads(updated));
-    if (additions.length > 0 && sameHeads(heads, loaded.heads)) {
+    const amHeads = asAmHeads(Automerge.getHeads(updatedAmDoc));
+    if (
+      additions.length > 0 &&
+      sameAmHeads(amHeads, loaded.amHeads)
+    ) {
       throw invalidBundle(
-        "Applying the bundle did not advance document heads; it may have missing dependencies",
+        "Applying the bundle did not advance Automerge heads; it may have missing dependencies",
         { documentId: this.id },
       );
     }
@@ -452,73 +865,92 @@ export class AdamantDocument<T extends DocumentData, Metadata> {
       kind: "update",
       documentId: this.id,
       lineage: loaded.lineage,
-      expectedHeads: loaded.heads,
-      bytes: Automerge.save(updated),
-      heads,
+      amExpectedHeads: loaded.amHeads,
+      amDocumentBytes: Automerge.save(updatedAmDoc),
+      amHeads,
       changeRecords: records,
     });
-    return currentSnapshot(updated);
+    return currentSnapshot(updatedAmDoc);
   }
 
-  async changeInfo(hash: ChangeHash): Promise<ChangeInfo<Metadata> | null> {
+  async changeInfo(
+    amChangeHash: AmChangeHash,
+  ): Promise<ChangeInfo<Metadata> | null> {
     const loaded = await this.#load();
-    const bytes = Automerge.getAllChanges(loaded.doc).find(
-      (change) => Automerge.decodeChange(change).hash === hash,
+    const amChangeBytes = Automerge.getAllChanges(loaded.amDoc).find(
+      (candidateAmChangeBytes) =>
+        Automerge.decodeChange(candidateAmChangeBytes).hash === amChangeHash,
     );
-    if (bytes === undefined) return null;
-    const metadata = await this.#loadMetadata([hash]);
-    if (!metadata.has(hash)) return null;
-    return decodeChangeInfo(bytes, metadata.get(hash) as Metadata);
+    if (amChangeBytes === undefined) return null;
+    const sidecars = await this.#loadChangeSidecars([amChangeHash]);
+    const sidecar = sidecars.get(amChangeHash);
+    if (sidecar === undefined) return null;
+    return decodeChangeInfo(
+      amChangeBytes,
+      sidecar.metadata,
+      sidecar.group,
+    );
   }
 
   async #loadForBlame(): Promise<{
-    readonly bytes: Uint8Array;
-    readonly heads: Heads;
-    readonly changes: ReadonlyMap<ChangeHash, Uint8Array>;
+    readonly amDocumentBytes: Uint8Array;
+    readonly amHeads: AmHeads;
+    readonly amChanges: ReadonlyMap<AmChangeHash, Uint8Array>;
   }> {
     const loaded = await this.#load();
-    const changes = new Map<ChangeHash, Uint8Array>();
-    for (const bytes of Automerge.getAllChanges(loaded.doc)) {
-      changes.set(asChangeHash(Automerge.decodeChange(bytes).hash), bytes);
+    const amChanges = new Map<AmChangeHash, Uint8Array>();
+    for (const amChangeBytes of Automerge.getAllChanges(loaded.amDoc)) {
+      amChanges.set(
+        asAmChangeHash(Automerge.decodeChange(amChangeBytes).hash),
+        amChangeBytes,
+      );
     }
-    return { bytes: loaded.bytes, heads: loaded.heads, changes };
+    return {
+      amDocumentBytes: loaded.amDocumentBytes,
+      amHeads: loaded.amHeads,
+      amChanges,
+    };
   }
 
   async #persistMutation(
     loaded: LoadedDocument<T>,
-    updated: Automerge.Doc<T>,
+    updatedAmDoc: Automerge.Doc<T>,
     metadata: Metadata,
-    branchHeads?: Heads,
+    amBranchHeads?: AmHeads,
   ): Promise<MutationResult<T, Metadata>> {
-    const heads = asHeads(Automerge.getHeads(updated));
-    if (sameHeads(heads, loaded.heads)) {
-      return { kind: "noop", snapshot: currentSnapshot(updated) };
+    const amHeads = asAmHeads(Automerge.getHeads(updatedAmDoc));
+    if (sameAmHeads(amHeads, loaded.amHeads)) {
+      return { kind: "noop", snapshot: currentSnapshot(updatedAmDoc) };
     }
 
-    const branchChanges =
-      branchHeads === undefined
+    const amBranchChanges =
+      amBranchHeads === undefined
         ? undefined
-        : Automerge.getChangesSince(updated, [...loaded.heads]);
-    const changeBytes =
-      branchChanges === undefined
-        ? Automerge.getLastLocalChange(updated)
-        : branchChanges.length === 1
-          ? branchChanges[0]
+        : Automerge.getChangesSince(updatedAmDoc, [...loaded.amHeads]);
+    const amChangeBytes =
+      amBranchChanges === undefined
+        ? Automerge.getLastLocalChange(updatedAmDoc)
+        : amBranchChanges.length === 1
+          ? amBranchChanges[0]
           : undefined;
-    if (changeBytes === undefined) {
+    if (amChangeBytes === undefined) {
       throw new StorageIntegrityError(
-        branchChanges === undefined
+        amBranchChanges === undefined
           ? "Automerge advanced without exposing its new local change"
-          : `Historical mutation produced ${branchChanges.length} changes instead of one`,
+          : `Historical mutation produced ${amBranchChanges.length} changes instead of one`,
         { documentId: this.id },
       );
     }
-    const change = persistedChange(changeBytes, metadata);
-    const newBranchHeads = branchHeads ?? heads;
-    if (!newBranchHeads.includes(change.hash)) {
+    const change = persistedChange(amChangeBytes, metadata, standaloneGroup);
+    const newAmBranchHeads = amBranchHeads ?? amHeads;
+    if (!newAmBranchHeads.includes(change.amChangeHash)) {
       throw new StorageIntegrityError(
-        `Last local change ${change.hash} is not a new head`,
-        { documentId: this.id, changeHash: change.hash, newBranchHeads },
+        `Last local Automerge change ${change.amChangeHash} is not a new head`,
+        {
+          documentId: this.id,
+          amChangeHash: change.amChangeHash,
+          newAmBranchHeads,
+        },
       );
     }
 
@@ -526,17 +958,21 @@ export class AdamantDocument<T extends DocumentData, Metadata> {
       kind: "update",
       documentId: this.id,
       lineage: loaded.lineage,
-      expectedHeads: loaded.heads,
-      bytes: Automerge.save(updated),
-      heads,
+      amExpectedHeads: loaded.amHeads,
+      amDocumentBytes: Automerge.save(updatedAmDoc),
+      amHeads,
       changeRecords: [change],
     });
 
     return {
       kind: "committed",
-      snapshot: currentSnapshot(updated),
-      change: decodeChangeInfo(changeBytes, change.metadata),
-      ...(branchHeads === undefined ? {} : { branchHeads }),
+      snapshot: currentSnapshot(updatedAmDoc),
+      change: decodeChangeInfo(
+        amChangeBytes,
+        change.metadata,
+        change.group,
+      ),
+      ...(amBranchHeads === undefined ? {} : { amBranchHeads }),
     };
   }
 
@@ -550,49 +986,70 @@ export class AdamantDocument<T extends DocumentData, Metadata> {
       );
     }
 
-    const doc = Automerge.load<T>(stored.bytes, { actor: this.#actorId });
-    const derivedHeads = asHeads(Automerge.getHeads(doc));
-    if (!sameHeads(derivedHeads, stored.heads)) {
+    const amDoc = Automerge.load<T>(stored.amDocumentBytes, {
+      actor: this.#amActorId,
+    });
+    const derivedAmHeads = asAmHeads(Automerge.getHeads(amDoc));
+    if (!sameAmHeads(derivedAmHeads, stored.amHeads)) {
       throw new StorageIntegrityError(
-        `Stored heads do not match Automerge bytes for document ${this.id}`,
+        `Stored Automerge heads do not match Automerge bytes for document ${this.id}`,
         {
           documentId: this.id,
-          storedHeads: stored.heads,
-          derivedHeads,
+          storedAmHeads: stored.amHeads,
+          derivedAmHeads,
         },
       );
     }
     return {
-      doc,
-      bytes: stored.bytes,
-      heads: derivedHeads,
+      amDoc,
+      amDocumentBytes: stored.amDocumentBytes,
+      amHeads: derivedAmHeads,
       lineage: stored.lineage,
     };
   }
 
-  async #loadMetadata(
-    hashes: readonly ChangeHash[],
-  ): Promise<ReadonlyMap<ChangeHash, Metadata>> {
-    const records: readonly StoredChangeMetadata<Metadata>[] =
-      await this.#storage.loadChangeMetadata(this.id, hashes);
-    const requested = new Set(hashes);
-    const metadata = new Map<ChangeHash, Metadata>();
-    for (const record of records) {
-      if (!requested.has(record.hash)) {
+  async #loadChangeSidecars(
+    amChangeHashes: readonly AmChangeHash[],
+  ): Promise<ReadonlyMap<AmChangeHash, StoredChangeSidecar<Metadata>>> {
+    const sidecars: readonly StoredChangeSidecar<Metadata>[] =
+      await this.#storage.loadChangeSidecars(this.id, amChangeHashes);
+    const requested = new Set(amChangeHashes);
+    const sidecarsByHash = new Map<
+      AmChangeHash,
+      StoredChangeSidecar<Metadata>
+    >();
+    for (const sidecar of sidecars) {
+      if (!requested.has(sidecar.amChangeHash)) {
         throw new StorageIntegrityError(
-          `Storage returned unrequested metadata for change ${record.hash}`,
-          { documentId: this.id, changeHash: record.hash },
+          `Storage returned an unrequested sidecar for Automerge change ${sidecar.amChangeHash}`,
+          { documentId: this.id, amChangeHash: sidecar.amChangeHash },
         );
       }
-      if (metadata.has(record.hash)) {
+      if (sidecarsByHash.has(sidecar.amChangeHash)) {
         throw new StorageIntegrityError(
-          `Storage returned duplicate metadata for change ${record.hash}`,
-          { documentId: this.id, changeHash: record.hash },
+          `Storage returned duplicate sidecars for Automerge change ${sidecar.amChangeHash}`,
+          { documentId: this.id, amChangeHash: sidecar.amChangeHash },
         );
       }
-      metadata.set(record.hash, record.metadata);
+      const group = cloneChangeGroup(
+        sidecar.group,
+        () => new StorageIntegrityError(
+          `Storage returned invalid grouping for Automerge change ${sidecar.amChangeHash}`,
+          { documentId: this.id, amChangeHash: sidecar.amChangeHash },
+        ),
+      );
+      sidecarsByHash.set(sidecar.amChangeHash, {
+        amChangeHash: sidecar.amChangeHash,
+        group,
+        metadata: sidecar.metadata,
+      });
     }
-    return metadata;
+    assertCoherentChangeGroups(
+      [...sidecarsByHash.values()],
+      (message, details) =>
+        new StorageIntegrityError(message, { documentId: this.id, ...details }),
+    );
+    return sidecarsByHash;
   }
 }
 

@@ -8,7 +8,7 @@ sidebar:
 `blameAll()` attributes the content visible at one version of a document. The Rust/WASM implementation traverses the serialized Automerge document once; Adamant then batch-loads application metadata for every referenced change.
 
 ```ts
-const blame = await document.blameAll();
+const amBlame = await document.blameAll();
 ```
 
 ## Result shape
@@ -17,7 +17,7 @@ The result has four parts:
 
 | Field | Meaning |
 | --- | --- |
-| `heads` | The exact version that was inspected |
+| `amHeads` | The exact version that was inspected |
 | `indexUnit` | Always `"utf16"` |
 | `values` | Visible map properties and list elements, including direct conflicts |
 | `textSpans` | Run-compressed ranges of visible text grouped by creating change |
@@ -28,8 +28,8 @@ Addresses include stable Automerge object or element IDs and a convenient curren
 ## Attribute text
 
 ```ts
-const snapshot = await document.read();
-const blame = await document.blameAll({ heads: snapshot.heads });
+const amSnapshot = await document.read();
+const amBlame = await document.blameAll({ amHeads: amSnapshot.amHeads });
 
 for (const span of blame.textSpans) {
   if (span.path[0] !== "body") continue;
@@ -38,7 +38,7 @@ for (const span of blame.textSpans) {
     span.start,
     span.start + span.length,
   );
-  const change = blame.changes[span.changeHash];
+  const change = blame.changes[span.amChangeHash];
 
   if (change?.status === "present") {
     console.log({
@@ -57,23 +57,48 @@ Adjacent characters created by the same change are coalesced into one span. All 
 
 ```ts
 for (const value of blame.values) {
-  console.log(value.address.path, value.visible.changeHash);
+  console.log(value.address.path, value.visible.amChangeHash);
 
   for (const conflict of value.conflicts) {
-    console.log("competing writer", conflict.changeHash);
+    console.log("competing writer", conflict.amChangeHash);
   }
 }
 ```
 
 `address.kind` is either `"map"` or `"list"`. The visible and conflicting attributions also identify the value kind: `scalar`, `map`, `list`, or `text`.
 
+## Correlate changes from a batch
+
+`ChangeInfo.group` survives storage, change exchange, `changeInfo()`, and
+`blameAll()`. Use it to present related attribution without flattening the
+individual creators:
+
+```ts
+for (const span of blame.textSpans) {
+  const blamed = blame.changes[span.amChangeHash];
+
+  if (blamed?.status === "present" && blamed.info.group.kind === "batch") {
+    console.log({
+      batchId: blamed.info.group.id,
+      step: blamed.info.group.index + 1,
+      size: blamed.info.group.size,
+      metadata: blamed.info.metadata,
+    });
+  }
+}
+```
+
+The index is zero-based and dense among non-noop changes. The ID is correlation
+only; provenance still resolves to the exact Automerge change that created each
+visible value or span.
+
 ## Inspect a historical version
 
 Provenance can be projected at any valid head set:
 
 ```ts
-const oldSnapshot = await document.read({ heads: approvedHeads });
-const oldBlame = await document.blameAll({ heads: approvedHeads });
+const oldSnapshot = await document.read({ amHeads: approvedHeads });
+const oldBlame = await document.blameAll({ amHeads: approvedHeads });
 ```
 
 Use the same heads for both calls so paths and text spans describe the value you display.
@@ -83,10 +108,10 @@ Use the same heads for both calls so paths and text spans describe the value you
 The `changes` dictionary makes absence explicit:
 
 ```ts
-const change = blame.changes[span.changeHash];
+const change = blame.changes[span.amChangeHash];
 
 if (change?.status === "missing") {
-  reportIncompleteAuditRecord(change.hash);
+  reportIncompleteAuditRecord(change.amChangeHash);
 } else if (change?.status === "present") {
   renderActor(change.info.metadata);
 }

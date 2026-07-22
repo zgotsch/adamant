@@ -19,7 +19,7 @@ Or export only changes after a known version:
 
 ```ts
 const bundle = await sourceDocument.exportChanges({
-  since: destinationHeads,
+  amSinceHeads: destinationHeads,
 });
 ```
 
@@ -30,9 +30,12 @@ interface ChangeBundle<Metadata> {
   documentId: string;
   lineage: DocumentLineage;
   changes: readonly {
-    hash: ChangeHash;
-    bytes: Uint8Array;
+    amChangeHash: AmChangeHash;
+    amChangeBytes: Uint8Array;
     metadata: Metadata;
+    group:
+      | { kind: "standalone" }
+      | { kind: "batch"; id: BatchId; index: number; size: number };
   }[];
 }
 ```
@@ -42,20 +45,27 @@ Export fails if any selected Automerge change lacks metadata. A bundle is theref
 ## Apply changes
 
 ```ts
-const snapshot = await destinationDocument.applyChanges(bundle);
-console.log(snapshot.heads);
+const amSnapshot = await destinationDocument.applyChanges(bundle);
+console.log(amSnapshot.amHeads);
 ```
 
 The destination handle must refer to the same document ID and stable lineage. Applying a bundle does not provision a missing document or create a second replica from an unrelated `create()` call; initial replica provisioning belongs to the storage/application layer.
 
-`applyChanges()` merges new changes with local history, atomically persists their metadata, and returns the current snapshot. Reapplying the same bundle is idempotent only when the durable metadata is equivalent.
+`applyChanges()` merges new changes with local history, atomically persists
+their sidecars, and returns the current snapshot. Reapplying the same bundle is
+idempotent only when the durable metadata and group are equivalent.
+
+Standalone and batch membership round-trip with each change. Batch IDs remain
+correlation only: importing a record does not create a cross-document or
+distributed transaction, and an export starting from heads inside a batch may
+legitimately contain only its later steps.
 
 ## Transport bytes explicitly
 
-`Uint8Array` is not represented faithfully by plain JSON. A JSON transport must encode each `bytes` value, for example as base64, and reconstruct the typed array before `applyChanges()`:
+`Uint8Array` is not represented faithfully by plain JSON. A JSON transport must encode each `amChangeBytes` value, for example as base64, and reconstruct the typed array before `applyChanges()`:
 
 ```ts
-const encoded = Buffer.from(change.bytes).toString("base64");
+const encoded = Buffer.from(change.amChangeBytes).toString("base64");
 const decoded = Uint8Array.from(Buffer.from(encoded, "base64"));
 ```
 
@@ -71,9 +81,14 @@ Before persistence, Adamant verifies that:
 - a hash appears at most once in the bundle;
 - imported history does not introduce a second root;
 - all new changes have satisfiable dependencies; and
-- existing metadata for a hash is not changed.
+- batch sizes and indexes are coherent;
+- batch step zero has no same-batch dependency, while every later step directly
+  depends on the preceding index; and
+- existing metadata or grouping for a hash is not changed.
 
-Invalid input fails with `INVALID_CHANGE_BUNDLE`; no partial bundle is committed.
+Malformed bundles fail with `INVALID_CHANGE_BUNDLE`. Immutable sidecar or
+document-wide batch-membership conflicts fail with `METADATA_CONFLICT`. No
+partial bundle is committed.
 
 ## Why not raw Automerge sync?
 
@@ -82,5 +97,5 @@ Raw Automerge changes and sync messages do not contain Adamant's application met
 Use raw Automerge transport only when missing metadata is an intentional state your application handles. For normal replication, queues, and service boundaries, exchange Adamant bundles so history and attribution remain coupled.
 
 :::tip[Use heads as a replication cursor]
-Persist the destination's acknowledged head set. On the next transfer, pass it as `since` to export only changes not reachable from that version.
+Persist the destination's acknowledged head set. On the next transfer, pass it as `amSinceHeads` to export only changes not reachable from that version.
 :::

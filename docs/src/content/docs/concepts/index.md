@@ -9,7 +9,7 @@ Adamant is a narrow server-side layer around Automerge. Automerge owns the chang
 
 ## The boundary
 
-Every successful mutation follows the same path:
+Every successful standalone mutation follows the same path:
 
 1. Your callback edits an Automerge draft.
 2. Automerge emits one immutable change with a content-derived hash.
@@ -18,6 +18,11 @@ Every successful mutation follows the same path:
 5. Adamant returns the new immutable snapshot and head set.
 
 If the callback creates no Automerge operations, Adamant returns `kind: "noop"` and does not manufacture a metadata record.
+
+`batch()` repeats the change-building portion against one private working
+document, then crosses the storage boundary once. Each non-noop step remains a
+distinct Automerge change with its own metadata; the final document bytes and
+every sidecar become visible atomically.
 
 ## Core objects
 
@@ -40,11 +45,11 @@ A snapshot contains:
 ```ts
 interface Snapshot<T> {
   value: Automerge.Doc<T>;
-  heads: Heads;
+  amHeads: AmHeads;
 }
 ```
 
-`value` is an immutable view. `heads` identifies the exact point—or concurrent points—in the change graph that produced it.
+`value` is an immutable view. `amHeads` identifies the exact point—or concurrent points—in the change graph that produced it.
 
 ### Change
 
@@ -52,25 +57,34 @@ A committed change has Automerge facts such as its hash, actor, sequence, depend
 
 ```ts
 interface ChangeInfo<Metadata> {
-  hash: ChangeHash;
-  actorId: string;
-  sequence: number;
-  dependencies: Heads;
-  timestamp: number;
-  message?: string;
+  amChangeHash: AmChangeHash;
+  amActorId: string;
+  amActorSequence: number;
+  amStartOperation: number;
+  amDependencies: AmHeads;
+  amTimestamp: number;
+  amMessage?: string;
+  group: ChangeGroup;
   metadata: Metadata;
 }
 ```
 
 The change hash is the stable join key between Automerge history and the metadata sidecar.
 
+Every `ChangeInfo` also has a `group`. Standalone mutations identify themselves
+as standalone. Changes created together by `batch()` share a generated batch ID
+and record their zero-based index and final batch size. This is correlation
+data—not a second history graph or a transaction coordinator.
+
 ## Heads are versions
 
 History is a directed acyclic graph, so a version is a **set of heads**, not an incrementing integer.
 
 - `change()` edits the current version.
-- `read({ heads })` opens an immutable historical view.
-- `changeAt(heads, ...)` starts a new change from history while retaining newer work.
+- `batch()` creates an ordered chain of changes from the current version and
+  stores the chain in one commit.
+- `read({ amHeads })` opens an immutable historical view.
+- `changeAt(amBaseHeads, ...)` starts a new change from history while retaining newer work.
 - A current snapshot can have multiple heads when concurrent branches have merged without collapsing to a single new change.
 
 Adamant does not invent branch names or mutable branch pointers. Applications can store meaningful head sets—such as `approvedHeads` or `generatedHeads`—in their own domain model.
@@ -102,8 +116,12 @@ Adamant deliberately leaves these decisions to the application:
 - template execution and product workflows; and
 - policy for presenting or resolving Automerge conflicts.
 
+Batch validation, cross-document transactions, planning, and asynchronous work
+also remain application concerns. A batch supplies one narrow guarantee: an
+ordered set of changes for one current document is persisted together.
+
 The library boundary stays small: versioned documents in, durable changes and exact visible provenance out.
 
 :::caution[Actor IDs are serial writer identities]
-Each repository gets a random actor ID by default. If you supply `actorId`, never use it concurrently in multiple processes. Automerge requires each actor's changes to be sequential.
+Each repository gets a random actor ID by default. If you supply `amActorId`, never use it concurrently in multiple processes. Automerge requires each actor's changes to be sequential.
 :::

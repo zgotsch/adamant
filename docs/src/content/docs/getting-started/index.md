@@ -28,6 +28,12 @@ bun install
 bun run example:basic
 ```
 
+The repository also includes an ordered batch example:
+
+```sh
+bun run example:batch
+```
+
 ## Create a document
 
 Metadata is an application-defined type. Adamant requires one value of that type for every committed change.
@@ -60,7 +66,7 @@ const note = await adamant.create<Note>(
     actor: "system",
     reason: "Create release note",
   },
-  { message: "Create note" },
+  { amMessage: "Create note" },
 );
 ```
 
@@ -71,7 +77,7 @@ An Adamant document has a plain-object root. The returned handle identifies `not
 Use Adamant's re-exported `Automerge` namespace for collaborative text operations:
 
 ```ts
-const result = await note.change(
+const amChangeResult = await note.change(
   {
     actor: "alice",
     reason: "Record the release state",
@@ -81,12 +87,12 @@ const result = await note.change(
     const start = draft.body.indexOf("working");
     Automerge.splice(draft, ["body"], start, "working".length, "shipping");
   },
-  { message: "Move release to shipping" },
+  { amMessage: "Move release to shipping" },
 );
 
-if (result.kind === "committed") {
-  console.log(result.change.hash);
-  console.log(result.snapshot.value.body);
+if (amChangeResult.kind === "committed") {
+  console.log(amChangeResult.change.amChangeHash);
+  console.log(amChangeResult.snapshot.value.body);
   // Move from planning to shipping.
 }
 ```
@@ -102,20 +108,20 @@ Assigning `draft.body = "..."` replaces the whole visible string. Use `Automerge
 `blameAll()` resolves every referenced change hash to its application metadata:
 
 ```ts
-const snapshot = await note.read();
-const blame = await note.blameAll();
+const amSnapshot = await note.read();
+const amBlame = await note.blameAll();
 
-for (const span of blame.textSpans) {
+for (const span of amBlame.textSpans) {
   if (span.path[0] !== "body") continue;
 
   const text = snapshot.value.body.slice(
     span.start,
     span.start + span.length,
   );
-  const change = blame.changes[span.changeHash];
+  const amChange = amBlame.changes[span.amChangeHash];
 
-  if (change?.status === "present") {
-    console.log(text, change.info.metadata.actor, change.info.metadata.reason);
+  if (amChange?.status === "present") {
+    console.log(text, amChange.info.metadata.actor, amChange.info.metadata.reason);
   }
 }
 ```

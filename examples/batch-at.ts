@@ -1,4 +1,4 @@
-import { InMemoryStorage, createAdamant } from "adamant";
+import { InMemoryStorage, createAdamant } from "@zgotsch/adamant";
 
 interface Release {
   mainlineStatus: "draft" | "legal-review";

@@ -10,7 +10,7 @@ version numbers are not supposed to match.
 
 | Layer | Version | Role |
 | --- | --- | --- |
-| Adamant package | `0.0.0` | Public JavaScript API, metadata sidecar, persistence contract, and change exchange. |
+| Adamant package | `0.1.1` | Public JavaScript API, metadata sidecar, persistence contract, and change exchange. |
 | Node.js | `>=20` | Supported runtime. |
 | Package format | ESM | The package root exposes an `import` entry; no CommonJS entry is declared. |
 | `@automerge/automerge` | exactly `3.3.2` | Creates, changes, merges, reads, diffs, and serializes documents in JavaScript. |
@@ -25,7 +25,7 @@ misaligned offsets.
 
 ```text
 application
-└─ adamant 0.0.0
+└─ @zgotsch/adamant 0.1.1
    ├─ @automerge/automerge 3.3.2
    │  └─ mutation, history, merge, diff, save/load
    └─ adamant_wasm
@@ -53,7 +53,7 @@ not try to make `3.3.2` match `0.10.0`.
 Adamant re-exports its exact JavaScript dependency:
 
 ```ts
-import { Automerge, createAdamant } from "adamant";
+import { Automerge, createAdamant } from "@zgotsch/adamant";
 
 await document.change(metadata, (draft) => {
   Automerge.splice(draft, ["body"], 8, 0, "fast ");
@@ -136,8 +136,29 @@ WASM artifacts and do not need a Rust toolchain.
 
 ## Stability
 
-The package is currently an unpublished `0.0.0` technical spike. The storage
+`@zgotsch/adamant@0.1.0` is the first public npm release. The storage
 contract, bundle validation, and provenance semantics should be evaluated as
 library boundaries, not assumed to be permanently frozen. Pin Adamant itself in
 downstream foundational systems and review release notes and persisted-data
 tests before upgrading.
+
+
+## Distribution and runtime checks
+
+The package name is `@zgotsch/adamant`, owned by the authenticated npm user
+`zgotsch`. Version `0.1.1` updates the documentation; its runtime, types,
+dependencies, and storage contracts are unchanged from the first public release,
+`0.1.0`. The [release procedure](/guides/releases/) describes exact artifact
+verification and publication boundaries.
+
+Node 20+ server ESM is the supported boundary, with installed-artifact gates
+on Node 20, Node 22, and Bun 1.3.14. No browser, CommonJS root, or Next.js
+production-bundler guarantee is added. Both `@zgotsch/adamant` and `@zgotsch/adamant/testing`
+ship declarations. The packed Node-targeted WASM wrapper, binary, and nested
+CommonJS package boundary must all be present. Consumers need no Rust or
+`wasm-pack`; installing with lifecycle scripts disabled is part of validation.
+
+Pre-1.0 consumers should pin exact versions. Minor versions may change public
+APIs; patch releases should preserve them. Any persisted-data or Automerge
+compatibility change requires explicit release notes and upgrade tests. Re-run the entire artifact gate after any package identity or version change;
+a test of an earlier artifact does not verify the replacement.

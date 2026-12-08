@@ -9,5 +9,6 @@
     "adamant_wasm.d.ts"
   ],
   "main": "adamant_wasm.js",
-  "types": "adamant_wasm.d.ts"
+  "types": "adamant_wasm.d.ts",
+  "type": "commonjs"
 }

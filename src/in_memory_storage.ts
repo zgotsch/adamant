@@ -4,9 +4,9 @@ import {
   ConcurrentWriteError,
   DocumentLineageMismatchError,
   DocumentExistsError,
-  MetadataConflictError,
 } from "./errors.js";
 import { sameAmHeads } from "./heads.js";
+import { assertSidecarRecords } from "./storage_validation.js";
 import type {
   AdamantStorage,
   StoredChangeSidecar,
@@ -74,42 +74,20 @@ export class InMemoryStorage<Metadata> implements AdamantStorage<Metadata> {
       }
     }
 
+    assertSidecarRecords(
+      write.documentId,
+      existing?.changeSidecars.values() ?? [],
+      write.changeRecords,
+      isDeepStrictEqual,
+    );
     const nextChangeSidecars = new Map(existing?.changeSidecars ?? []);
     for (const change of write.changeRecords) {
-      const existingSidecar = nextChangeSidecars.get(change.amChangeHash);
-      if (existingSidecar !== undefined) {
-        if (
-          !isDeepStrictEqual(existingSidecar.metadata, change.metadata) ||
-          !isDeepStrictEqual(existingSidecar.group, change.group)
-        ) {
-          throw new MetadataConflictError(write.documentId, change.amChangeHash);
-        }
-        continue;
-      }
-      if (change.group.kind === "batch") {
-        for (const sidecar of nextChangeSidecars.values()) {
-          if (
-            sidecar.group.kind !== "batch" ||
-            sidecar.group.id !== change.group.id
-          ) {
-            continue;
-          }
-          if (
-            sidecar.group.size !== change.group.size ||
-            sidecar.group.index === change.group.index
-          ) {
-            throw new MetadataConflictError(write.documentId, change.amChangeHash);
-          }
-        }
-      }
-      nextChangeSidecars.set(
-        change.amChangeHash,
-        copy({
-          amChangeHash: change.amChangeHash,
-          metadata: change.metadata,
-          group: change.group,
-        }),
-      );
+      if (nextChangeSidecars.has(change.amChangeHash)) continue;
+      nextChangeSidecars.set(change.amChangeHash, copy({
+        amChangeHash: change.amChangeHash,
+        metadata: change.metadata,
+        group: change.group,
+      }));
     }
 
     this.#documents.set(write.documentId, {

@@ -1,6 +1,6 @@
 {
-  "name": "adamant",
-  "version": "0.0.0",
+  "name": "@zgotsch/adamant",
+  "version": "0.1.1",
   "description": "Automerge-backed version control for application data",
   "type": "module",
   "main": "./dist/index.js",
@@ -9,19 +9,23 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing/index.d.ts",
+      "import": "./dist/testing/index.js"
     }
   },
   "files": [
     "dist",
-    "docs/design.md",
     "examples",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "docs/releasing.md"
   ],
   "sideEffects": false,
   "scripts": {
     "build": "bun run build:wasm && bun run build:js",
-    "build:js": "tsc -p tsconfig.build.json && bun scripts/copy-wasm.ts",
+    "build:js": "bun scripts/clean-dist.ts && tsc -p tsconfig.build.json && bun scripts/copy-wasm.ts",
     "build:wasm": "bun scripts/build-wasm.ts",
     "test": "bun test",
     "test:rust": "cargo test --manifest-path crates/adamant-wasm/Cargo.toml --all-features",
@@ -39,7 +43,11 @@
     "docs:sync": "ASTRO_TELEMETRY_DISABLED=1 astro --root docs sync",
     "typecheck": "tsc --noEmit",
     "check": "bun run build:wasm && bun run typecheck && bun test && bun run test:rust && bun run format:rust && bun run lint:rust && bun run build:js",
-    "prepack": "bun run check"
+    "prepack": "bun run check",
+    "test:conformance": "bun test test/storage_conformance.test.ts test/storage_validation.test.ts",
+    "example:history-reader": "bun run --silent build:js && bun examples/history-reader.ts",
+    "measure:reader": "bun scripts/measure-reader.ts",
+    "release:check": "bun scripts/release-check.ts"
   },
   "dependencies": {
     "@automerge/automerge": "3.3.2"
@@ -58,5 +66,9 @@
   "engines": {
     "node": ">=20"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org",
+    "access": "public"
+  }
 }

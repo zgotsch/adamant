@@ -307,3 +307,73 @@ continue using the configured ID.
 Treat both configured and derived actor IDs as raw Automerge identities. Put
 authenticated users, services, and business authors in application `metadata`;
 do not derive authorization from `amActorId`.
+
+## Enumerate the selected causal history
+
+```ts
+const history = await document.history({ amHeads: savedHeads });
+for (const change of history.changes) {
+  console.log(change.amChangeHash, change.amDependencies, change.metadata);
+}
+```
+
+`HistoryResult<Metadata>` contains normalized `amHeads` and readonly
+`ChangeInfo<Metadata>[]`. The query includes exactly the selected hashes and
+their transitive dependencies. Multiple heads select the union. Duplicate
+heads are removed; redundant ancestor heads remain in the normalized requested
+set. Neither those heads nor group fields are replaced with global state.
+
+Parents precede children. Among unrelated changes eligible at each step, the
+smallest hash is emitted first. This order is deterministic, not a chronology
+of user intent; equal, skewed, or future timestamps do not affect it. A deletion
+or overwritten value remains in history even if blame has no visible owner
+from that change. Selecting an intermediate batch hash preserves its original
+batch identity, size, and index without requiring the rest of the batch.
+
+Omitting `amHeads` selects the complete frontier from this query's load.
+Explicit `[]` means the state before creation and returns empty history.
+`changeAt()` and `batchAt()` still require a nonempty base. Unknown or malformed
+selected hashes fail with `INVALID_READ_HEADS`, and a reachable missing sidecar
+fails with `STORAGE_INTEGRITY` and `details.amChangeHash`. Only reachable
+sidecars are queried; missing sidecars on unrelated branches cannot break an
+older query. Metadata and groups are detached, and the query never writes.
+
+The decoded index is built once per reader in O(V + E) graph size (plus change
+byte decoding). Ancestor traversal is iterative and linear in the reachable
+graph. Deterministic topological ordering adds O(V log V) heap work in the worst
+case. This avoids recursive stack growth and repeated graph scans.
+
+## Capture one reader for related queries
+
+```ts
+const reader = await document.reader({ amHeads: savedHeads });
+const [snapshot, history, blame] = await Promise.all([
+  reader.read(), reader.history(), reader.blameAll(),
+]);
+```
+
+The reader exposes those three read-only methods. It loads and deserializes
+one complete document, fixes its selection, and lazily shares change decoding
+and sidecar lookups. It has no refresh, write, lock, or mandatory disposal.
+Create another reader for a different view or fresher state. Ordinary document
+operations and every writer continue to load fresh state, with write CAS
+against the complete loaded current frontier.
+
+`reader({ amHeads: [] })` supports empty history and empty blame. Its `read()`
+throws `EMPTY_VIEW`: an empty pre-creation object cannot satisfy the declared
+root type `T`. A nonempty `read()` returns an immutable Automerge view; clone it
+with `Automerge.clone` before local edits. Such edits do not update the reader
+or storage. Result head arrays, group objects, and metadata are detached.
+
+The metadata boundary is **first observation per hash**, not an atomic snapshot
+at reader creation. The first sidecar lookup fixes that hash's result, including
+absence, for the reader's lifetime. A hash first queried after a repair can see
+the repair. Overlapping concurrent lookups share in-flight work. A failed
+adapter lookup is also retained by that reader; create a new reader to retry.
+History and blame share these observations but keep their own missing-sidecar
+behavior: history throws, while blame reports `status: "missing"`.
+
+`bun run measure:reader -- 1000` compares separate queries with one reader. It
+reports document/sidecar load counts and descriptive timings. Eliminating
+repeated JavaScript loads does not remove the Rust/WASM deserialization inside
+each blame traversal.

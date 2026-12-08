@@ -10,7 +10,7 @@ An Adamant repository binds your metadata type to a storage adapter. A document 
 ## Create a repository
 
 ```ts
-import { Automerge, InMemoryStorage, createAdamant } from "adamant";
+import { Automerge, InMemoryStorage, createAdamant } from "@zgotsch/adamant";
 
 interface AuditMetadata {
   authorId: string;
@@ -278,7 +278,7 @@ commit, see [Validation and trust boundaries](/guides/validation/).
 Adamant re-exports its pinned Automerge namespace. Use it for text operations:
 
 ```ts
-import { Automerge } from "adamant";
+import { Automerge } from "@zgotsch/adamant";
 
 await project.change(
   { authorId: "editor-4", intent: "Clarify launch scope" },

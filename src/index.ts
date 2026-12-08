@@ -25,3 +25,6 @@ export type {
 
 export * from "./errors.js";
 export * from "./types.js";
+
+export type { AdamantReader } from "./reader.js";
+export { cloneChangeGroup, assertChangeGroupMembership, assertSidecarRecords } from "./storage_validation.js";

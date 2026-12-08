@@ -1,4 +1,4 @@
-import { Automerge, InMemoryStorage, createAdamant } from "adamant";
+import { Automerge, InMemoryStorage, createAdamant } from "@zgotsch/adamant";
 
 interface Release {
   summary: string;

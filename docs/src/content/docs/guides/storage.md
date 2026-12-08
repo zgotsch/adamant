@@ -19,7 +19,7 @@ import type {
   StoredChangeSidecar,
   StoredDocument,
   StorageWrite,
-} from "adamant";
+} from "@zgotsch/adamant";
 
 class AppStorage<Metadata> implements AdamantStorage<Metadata> {
   load(documentId: string): Promise<StoredDocument | null> {
@@ -198,3 +198,83 @@ Use `InMemoryStorage` for tests, examples, and adapter conformance work only. Pr
 
 See [Validation and trust boundaries](/guides/validation/) for the complete
 division between library checks, adapter constraints, and application policy.
+
+## Reusable production checks
+
+```ts
+import { assertSidecarRecords, cloneChangeGroup } from "@zgotsch/adamant";
+import { isDeepStrictEqual } from "node:util";
+
+const group = cloneChangeGroup({ kind: "standalone" });
+// Inside a transaction/lock that protects these existing rows:
+assertSidecarRecords(documentId, existingSidecars, incomingRecords, isDeepStrictEqual);
+// Persist all document fields and records within that same protected commit.
+```
+
+`cloneChangeGroup(group, invalid?)` validates nonempty batch IDs, safe integer
+sizes/indexes, and bounds, then returns a detached canonical group. Invalid
+shapes default to `STORAGE_INTEGRITY`; internal import validation supplies its
+own error factory to preserve `INVALID_CHANGE_BUNDLE` behavior.
+
+`assertChangeGroupMembership(records, invalid?)` checks one document's batch
+size and index ownership after group-shape validation. Identical-hash replay
+and partial membership are allowed. Its default failure is `STORAGE_INTEGRITY`.
+`assertSidecarRecords(documentId, existing, incoming, metadataEqual)` combines
+shape, immutable sidecar, and membership checks, reporting conflicting
+sidecars/membership as `METADATA_CONFLICT`. It uses deep strict group equality
+and the supplied metadata policy, without narrowing metadata to JSON. These
+helpers do not mutate inputs or guarantee a later write is atomic.
+
+The reference adapter performs the checks, clones the full proposed state,
+and publishes it synchronously without an intervening await. A durable adapter
+must protect existence, lineage, expected heads, immutable sidecars, and
+batch membership through persistence, using transactions, constraints, locks,
+or conditional writes. Pre-reading rows outside that boundary is insufficient,
+including when heads are unchanged. Raw change syntax, dependency validation,
+and batch causal predecessor checks remain in exchange validation; storage
+membership uniqueness does not replace them.
+
+## Register the conformance suite
+
+```ts
+import { test } from "bun:test";
+import { InMemoryStorage } from "@zgotsch/adamant";
+import { storageConformanceCases, type ConformanceMetadata } from "@zgotsch/adamant/testing";
+
+for (const check of storageConformanceCases(async () => {
+  const storage = new InMemoryStorage<ConformanceMetadata>();
+  return {
+    storage,
+    connect: async () => storage,
+    cleanup: async () => {},
+  };
+})) test(check.name, () => check.run());
+```
+
+The harness imports no test runner. The same cases can be registered with
+Vitest or Node's test runner, or awaited directly. Each `run()` acquires a fresh
+scope from the factory and calls cleanup after success or failure. If setup
+itself fails, the factory must release its partially acquired resources.
+
+For external storage, have the factory create an isolated namespace/schema or
+database, return one handle as `storage`, and open additional handles to that
+same state from `connect()`. Cleanup must close every handle and delete the
+entire case scope, including additional document IDs. Provision an explicit
+test database yourself; the harness never provisions infrastructure or chooses
+credentials. Do not point it at production data.
+
+Core cases use valid Automerge bytes/hashes and lineages with portable JSON
+metadata. They exercise reload, set-based heads, racing creates/advances,
+lineage, immutable replay, partial-batch membership, multi-record rollback,
+same-head repairs and conflicting repair races, document scoping, and detached
+input/output. `storageCodecCases(factory, samples, metadataEqual)` optionally
+checks Date, Map, bigint, or other supported codec values. JSON core fixtures
+do not limit the library's generic metadata contract.
+
+Racing calls start from a common gate on two handles. This portable test cannot
+force every internal database interleaving. Add backend-specific barriers after
+reads, fault injection before each durable write, rollback/reconnect tests,
+and transaction-isolation tests appropriate to your database. Passing the
+suite is evidence of these tested guarantees, not a proof of all production
+interleavings. The repository also runs defective CAS and partial-commit
+wrappers to verify that the harness detects those violations.

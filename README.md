@@ -21,22 +21,28 @@ that Automerge does not provide:
 
 ## Status
 
-This is a technical spike with a real API and focused correctness tests. It is
-currently Node.js 20+ only. The shipped in-memory adapter is a reference
-implementation for tests and integration work, not durable storage.
+The npm package is [`@zgotsch/adamant`](https://www.npmjs.com/package/@zgotsch/adamant),
+owned by the `zgotsch` npm account. Version `0.1.1` updates the installation and
+release documentation; its runtime, types, dependencies, and storage contracts
+are unchanged from `0.1.0`. Node 20 and 22 and Bun 1.3.14 are the
+installed-artifact validation targets. The in-memory adapter is
+an executable reference, not durable storage.
 
 ## Installation
 
+Install the published version:
+
 ```sh
-bun add adamant
+npm install --save-exact @zgotsch/adamant@0.1.1
 ```
 
-In a monorepo, add `"adamant": "workspace:*"` to your package manifest.
+See [release preparation](docs/releasing.md) for tool setup, runtime checks,
+and the verification required for subsequent releases.
 
 ## Quick start
 
 ```ts
-import { Automerge, InMemoryStorage, createAdamant } from "adamant";
+import { Automerge, InMemoryStorage, createAdamant } from "@zgotsch/adamant";
 
 type Contract = {
   title: string;
@@ -418,3 +424,64 @@ application copy.
 See [`docs/design.md`](docs/design.md) for the motivating server-side document
 system. Template execution, PostgreSQL schemas, HTTP APIs, caching, and product
 conflict policy are application concerns layered on top of this library.
+
+## Selected history and reusable reads
+
+`history({ amHeads })` returns the selected heads and their complete ancestor
+closure as `HistoryResult<Metadata>`. It includes deletions and overwritten
+values, preserves original partial-batch group indexes/sizes, and excludes
+future or sibling changes. Parents precede descendants; eligible unrelated
+changes use a deterministic hash tie-break, independent of timestamps.
+
+```ts
+const reader = await document.reader({ amHeads: savedHeads });
+const [snapshot, history, blame] = await Promise.all([
+  reader.read(), reader.history(), reader.blameAll(),
+]);
+```
+
+A reader performs one document load and reuses a lazy decoded-change index and
+sidecar observations. Its selected document stays fixed. A hash's first
+sidecar lookup, including a missing result, stays fixed too; a later first
+lookup may see a repair made after reader creation. This is not an atomic
+metadata snapshot. Overlapping lookups share in-flight work. History fails
+with `STORAGE_INTEGRITY` for a reachable missing sidecar; blame retains its
+`status: "missing"` result. Returned metadata and groups are detached.
+
+An omitted selection captures current heads. Explicit `[]` yields empty
+history and empty reader blame; reader `read()` fails with `EMPTY_VIEW` because
+an empty root cannot satisfy the document type. Unknown or malformed selected
+heads fail with `INVALID_READ_HEADS`. Historical writes still require a
+nonempty base and load fresh current heads for CAS.
+
+Run `bun run example:history-reader` or `bun run measure:reader -- 1000`.
+The latter reports history size, serialized bytes, environment, timings, and
+load counts. WASM still deserializes the bytes for each blame call.
+
+## Storage helpers and conformance
+
+Production helpers `cloneChangeGroup`, `assertChangeGroupMembership`, and
+`assertSidecarRecords` are exported from the root. The sidecar helper accepts
+an adapter-defined metadata equality function. Validation must run against
+protected durable state inside the atomic commit boundary; a pure helper
+cannot protect a later write from races. The memory adapter uses structured
+cloning and Node's deep strict equality.
+
+The optional `@zgotsch/adamant/testing` entry point exports runner-neutral
+`storageConformanceCases` and optional `storageCodecCases`. Each case acquires
+fresh isolated storage, uses real Automerge fixtures, and cleans up on success
+or failure. See the [storage guide](docs/src/content/docs/guides/storage.md)
+for registration and external database guidance.
+
+## Runtime compatibility
+
+Imports use `@zgotsch/adamant` and `@zgotsch/adamant/testing`. Supported runtime targets are Node 20+, validated on Node 20 and 22, and
+the repository's Bun 1.3.14. Consumption is ESM on the server; browser,
+CommonJS-root, and Next.js production-bundling compatibility are not claimed.
+The installed package includes the WASM binary, wrapper, and nested CommonJS
+boundary. Consumers need no Rust toolchain or install-time build.
+
+For pre-1.0 releases, pin the exact version and review API, storage, and
+Automerge compatibility notes before upgrading; minor releases may change
+public contracts. Read the [release procedure](docs/releasing.md) for the
+repeatable artifact check and publication decisions.

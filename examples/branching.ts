@@ -3,7 +3,7 @@ import {
   createAdamant,
   type AmHeads,
   type Snapshot,
-} from "adamant";
+} from "@zgotsch/adamant";
 
 interface LaunchPlan {
   launchWindow: string;

@@ -1,0 +1,44 @@
+name: Validate library and installed artifact
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  release-candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Capture Node 20 executable
+        run: echo "RELEASE_NODE20=$(command -v node)" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Capture Node 22 executable
+        run: echo "RELEASE_NODE22=$(command -v node)" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@1.94.0
+        with:
+          targets: wasm32-unknown-unknown
+          components: rustfmt, clippy
+      - name: Install build tools
+        run: |
+          bun install --frozen-lockfile
+          npm install --prefix "$RUNNER_TEMP/adamant-tools" --no-package-lock wasm-pack@0.13.1
+          echo "$RUNNER_TEMP/adamant-tools/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Check source, docs, and tarball on Node 20, Node 22, and Bun
+        run: bun run release:check
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: adamant-release-candidate
+          path: release-artifacts/
+          if-no-files-found: error

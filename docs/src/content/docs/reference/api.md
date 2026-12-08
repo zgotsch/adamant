@@ -16,7 +16,7 @@ import {
   type BatchId,
   type AmChangeHash,
   type AmHeads,
-} from "adamant";
+} from "@zgotsch/adamant";
 ```
 
 ## Runtime exports
@@ -597,3 +597,46 @@ document root is a plain object—not an array, class instance, primitive, or
 These helpers are assertions, not parsers. `asAmHeads()` deduplicates and sorts
 its input; none of them validates identifier syntax, document ownership, or
 head membership.
+
+## Selected history and reader
+
+```ts
+// On AdamantDocument<T, Metadata>:
+history(options?: ReadOptions): Promise<HistoryResult<Metadata>>;
+reader(options?: ReadOptions): Promise<AdamantReader<T, Metadata>>;
+
+interface HistoryResult<Metadata> {
+  readonly amHeads: AmHeads;
+  readonly changes: readonly ChangeInfo<Metadata>[];
+}
+
+interface AdamantReader<T extends DocumentData, Metadata> {
+  read(): Promise<Snapshot<T>>;
+  history(): Promise<HistoryResult<Metadata>>;
+  blameAll(): Promise<BlameAllResult<Metadata>>;
+}
+```
+
+The reader's selection is fixed at creation. Both new APIs validate selected
+heads with `INVALID_READ_HEADS`; `[]` gives empty history and empty reader
+blame, while reader `read()` raises `EMPTY_VIEW`. History is the selected
+causal closure, parents first with a deterministic eligible-hash tie-break.
+Its result preserves batch fields and reports a missing reachable sidecar as
+`STORAGE_INTEGRITY`. The reader captures one document load and caches first
+sidecar observations per hash, including missing values. It is not an atomic
+metadata snapshot. See [History](/guides/history/#capture-one-reader-for-related-queries).
+
+## Validation and optional testing exports
+
+The root also exports `cloneChangeGroup`, `assertChangeGroupMembership`, and
+`assertSidecarRecords`. They are production helpers with no runner dependency;
+see [Storage adapters](/guides/storage/#reusable-production-checks) for signatures,
+equality policy, and transaction requirements.
+
+`@zgotsch/adamant/testing` exports `storageConformanceCases`, `storageCodecCases`,
+`StorageConformanceCase`, `StorageTestFactory`, `StorageTestScope`, and
+`ConformanceMetadata`. A case has `{ name: string, run(): Promise<void> }`.
+A factory returns `{ storage, connect, cleanup }`; each case gets an isolated
+scope, and `connect()` opens another handle to that same state. Core metadata
+has `{ label: string, tags: string[] }`; optional codec cases remain generic.
+The test harness is not imported by the package root.

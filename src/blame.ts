@@ -1,7 +1,8 @@
 import { createRequire } from "node:module";
 
-import { decodeChangeInfo } from "./change_info.js";
+import { decodedChangeInfo } from "./change_info.js";
 import { AdamantError, StorageIntegrityError } from "./errors.js";
+import type { DecodedChange } from "./history.js";
 import type { StoredChangeSidecar } from "./storage.js";
 import {
   asAmChangeHash,
@@ -80,7 +81,7 @@ interface BlameSource<Metadata> {
   load(): Promise<{
     readonly amDocumentBytes: Uint8Array;
     readonly amHeads: AmHeads;
-    readonly amChanges: ReadonlyMap<AmChangeHash, Uint8Array>;
+    readonly amChanges: ReadonlyMap<AmChangeHash, DecodedChange>;
   }>;
   loadChangeSidecars(
     amChangeHashes: readonly AmChangeHash[],
@@ -185,8 +186,8 @@ export async function computeBlameAll<Metadata>(
   >;
 
   for (const amChangeHash of amChangeHashes) {
-    const amChangeBytes = loaded.amChanges.get(amChangeHash);
-    if (amChangeBytes === undefined) {
+    const decodedAmChange = loaded.amChanges.get(amChangeHash);
+    if (decodedAmChange === undefined) {
       throw new StorageIntegrityError(
         `Blame referenced unknown Automerge change ${amChangeHash}`,
         { documentId: source.id, amChangeHash },
@@ -199,8 +200,8 @@ export async function computeBlameAll<Metadata>(
     }
     changes[amChangeHash] = {
       status: "present",
-      info: decodeChangeInfo(
-        amChangeBytes,
+      info: decodedChangeInfo(
+        decodedAmChange,
         sidecar.metadata,
         sidecar.group,
       ),

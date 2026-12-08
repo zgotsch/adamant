@@ -142,3 +142,17 @@ The current implementation deliberately does not report:
 :::note[Why the boundary is strict]
 Those questions have different attribution semantics. Adamant leaves them explicit rather than forcing every value into a misleading single-author model.
 :::
+
+## Use history for causal membership
+
+`document.history({ amHeads })` enumerates every selected ancestor, including
+deletions and changes that no longer own visible values. `blameAll()` remains
+a visible-provenance projection. Use a fixed `document.reader({ amHeads })`
+when data, history, and blame should use one captured document and share
+sidecar observations. History throws on a reachable missing sidecar, while
+blame preserves its explicit missing result; neither retries an already
+observed absence within that reader. See [reader consistency](/guides/history/#capture-one-reader-for-related-queries).
+
+The reader reuses JavaScript deserialization and decoded changes. The
+Rust/WASM traversal still loads serialized bytes internally for each blame
+call. UTF-16 indexing and the existing provenance omissions remain unchanged.

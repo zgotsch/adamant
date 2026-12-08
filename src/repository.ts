@@ -11,6 +11,9 @@ import {
   StorageIntegrityError,
 } from "./errors.js";
 import { sameAmHeads } from "./heads.js";
+import { indexChanges, type DecodedChange } from "./history.js";
+import { createReader, type AdamantReader } from "./reader.js";
+import { cloneChangeGroup, assertChangeGroupMembership } from "./storage_validation.js";
 import type { AdamantStorage, StoredChangeSidecar } from "./storage.js";
 import {
   asAmChangeHash,
@@ -26,6 +29,7 @@ import {
   type ChangeBundle,
   type ChangeGroup,
   type ChangeInfo,
+  type HistoryResult,
   type ChangeOptions,
   type BlameAllResult,
   type DocumentData,
@@ -139,93 +143,6 @@ function cloneMetadata<Metadata>(metadata: Metadata): Metadata {
       {},
       { cause },
     );
-  }
-}
-
-function cloneChangeGroup(
-  group: unknown,
-  invalid: () => Error,
-): ChangeGroup {
-  if (
-    typeof group === "object" &&
-    group !== null &&
-    "kind" in group &&
-    group.kind === "standalone"
-  ) {
-    return { kind: "standalone" };
-  }
-  if (
-    typeof group === "object" &&
-    group !== null &&
-    "kind" in group &&
-    group.kind === "batch" &&
-    "id" in group &&
-    typeof group.id === "string" &&
-    group.id.length > 0 &&
-    "index" in group &&
-    typeof group.index === "number" &&
-    Number.isSafeInteger(group.index) &&
-    group.index >= 0 &&
-    "size" in group &&
-    typeof group.size === "number" &&
-    Number.isSafeInteger(group.size) &&
-    group.size > 0 &&
-    group.index < group.size
-  ) {
-    return {
-      kind: "batch",
-      id: asBatchId(group.id),
-      index: group.index,
-      size: group.size,
-    };
-  }
-  throw invalid();
-}
-
-function assertCoherentChangeGroups(
-  records: readonly {
-    readonly amChangeHash: AmChangeHash;
-    readonly group: ChangeGroup;
-  }[],
-  invalid: (
-    message: string,
-    details: Readonly<Record<string, unknown>>,
-  ) => Error,
-): void {
-  const batchSizes = new Map<string, number>();
-  const batchIndexes = new Map<string, Map<number, AmChangeHash>>();
-
-  for (const record of records) {
-    if (record.group.kind !== "batch") continue;
-
-    const knownSize = batchSizes.get(record.group.id);
-    if (knownSize !== undefined && knownSize !== record.group.size) {
-      throw invalid(
-        `Batch ${record.group.id} has inconsistent sizes`,
-        {
-          batchId: record.group.id,
-          expectedSize: knownSize,
-          actualSize: record.group.size,
-        },
-      );
-    }
-    batchSizes.set(record.group.id, record.group.size);
-
-    const indexes =
-      batchIndexes.get(record.group.id) ?? new Map<number, AmChangeHash>();
-    const indexedHash = indexes.get(record.group.index);
-    if (indexedHash !== undefined) {
-      throw invalid(
-        `Batch ${record.group.id} has multiple changes at index ${record.group.index}`,
-        {
-          batchId: record.group.id,
-          batchIndex: record.group.index,
-          amChangeHashes: [indexedHash, record.amChangeHash],
-        },
-      );
-    }
-    indexes.set(record.group.index, record.amChangeHash);
-    batchIndexes.set(record.group.id, indexes);
   }
 }
 
@@ -833,6 +750,24 @@ export class AdamantDocument<T extends DocumentData, Metadata> {
     };
   }
 
+  /** Selected causal history. Explicit [] selects the pre-creation history. */
+  async history(options: ReadOptions = {}): Promise<HistoryResult<Metadata>> {
+    return (await this.reader(options)).history();
+  }
+
+  /** Capture one loaded document and a fixed frontier for related read queries. */
+  async reader(options: ReadOptions = {}): Promise<AdamantReader<T, Metadata>> {
+    const heads = options.amHeads === undefined
+      ? undefined
+      : asAmHeads(options.amHeads);
+    return createReader(
+      this.id,
+      await this.#load(),
+      heads,
+      (hashes) => this.#loadChangeSidecars(hashes),
+    );
+  }
+
   async diff(
     amFromHeads: AmHeads,
     options: DiffOptions = {},
@@ -984,7 +919,7 @@ export class AdamantDocument<T extends DocumentData, Metadata> {
     }
 
     if (records.length === 0) return currentSnapshot(loaded.amDoc);
-    assertCoherentChangeGroups(
+    assertChangeGroupMembership(
       records,
       (message, details) =>
         invalidBundle(message, { documentId: this.id, ...details }),
@@ -1139,16 +1074,10 @@ export class AdamantDocument<T extends DocumentData, Metadata> {
   async #loadForBlame(): Promise<{
     readonly amDocumentBytes: Uint8Array;
     readonly amHeads: AmHeads;
-    readonly amChanges: ReadonlyMap<AmChangeHash, Uint8Array>;
+    readonly amChanges: ReadonlyMap<AmChangeHash, DecodedChange>;
   }> {
     const loaded = await this.#load();
-    const amChanges = new Map<AmChangeHash, Uint8Array>();
-    for (const amChangeBytes of Automerge.getAllChanges(loaded.amDoc)) {
-      amChanges.set(
-        asAmChangeHash(Automerge.decodeChange(amChangeBytes).hash),
-        amChangeBytes,
-      );
-    }
+    const amChanges = indexChanges(loaded.amDoc);
     return {
       amDocumentBytes: loaded.amDocumentBytes,
       amHeads: loaded.amHeads,
@@ -1288,7 +1217,7 @@ export class AdamantDocument<T extends DocumentData, Metadata> {
         metadata: sidecar.metadata,
       });
     }
-    assertCoherentChangeGroups(
+    assertChangeGroupMembership(
       [...sidecarsByHash.values()],
       (message, details) =>
         new StorageIntegrityError(message, { documentId: this.id, ...details }),

@@ -16,10 +16,13 @@ Adamant currently targets Node.js 20 and later. Its API is real and tested, but 
 Install Adamant from npm:
 
 ```sh
-bun add adamant
+npm install --save-exact @zgotsch/adamant@0.1.1
 ```
 
-In a monorepo, you can instead use `"adamant": "workspace:*"` in your package manifest.
+`0.1.1` updates the documentation with no runtime or API changes from `0.1.0`.
+The [release preparation gate](/guides/releases/) verifies the exact package
+artifact without a workspace alias or link, including its declarations and
+runtime behavior on Node 20, Node 22, and Bun.
 
 To run the smallest included example from the Adamant repository:
 
@@ -52,7 +55,7 @@ bun run example:batch-at
 Metadata is an application-defined type. Adamant requires one value of that type for every committed change.
 
 ```ts
-import { Automerge, InMemoryStorage, createAdamant } from "adamant";
+import { Automerge, InMemoryStorage, createAdamant } from "@zgotsch/adamant";
 
 interface Note {
   title: string;

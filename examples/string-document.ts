@@ -4,7 +4,7 @@ import {
   createAdamant,
   type BlameAllResult,
   type AmChangeHash,
-} from "adamant";
+} from "@zgotsch/adamant";
 
 interface Document {
   body: string;

@@ -12,7 +12,14 @@ export function decodeChangeInfo<Metadata>(
   metadata: Metadata,
   group: ChangeGroup,
 ): ChangeInfo<Metadata> {
-  const decodedAmChange = Automerge.decodeChange(amChangeBytes);
+  return decodedChangeInfo(Automerge.decodeChange(amChangeBytes), metadata, group);
+}
+
+export function decodedChangeInfo<Metadata>(
+  decodedAmChange: ReturnType<typeof Automerge.decodeChange>,
+  metadata: Metadata,
+  group: ChangeGroup,
+): ChangeInfo<Metadata> {
   return {
     amChangeHash: asAmChangeHash(decodedAmChange.hash),
     amActorId: decodedAmChange.actor,

@@ -24,7 +24,7 @@ import {
   AdamantError,
   ConcurrentWriteError,
   type AdamantDocument,
-} from "adamant";
+} from "@zgotsch/adamant";
 
 async function rename(
   document: AdamantDocument<{ title: string }, { authorId: string }>,
@@ -63,6 +63,8 @@ async function rename(
 | `DOCUMENT_LINEAGE_MISMATCH` | `DocumentLineageMismatchError` | An update names a lineage different from the stored document. |
 | `INVALID_DOCUMENT` | `AdamantError` | The initial document root is not a plain object. |
 | `INVALID_METADATA` | `AdamantError` | Change metadata cannot be copied with `structuredClone`. |
+| `INVALID_READ_HEADS` | `AdamantError` | New history/reader selection contains unknown or malformed hashes. |
+| `EMPTY_VIEW` | `AdamantError` | Reader `read()` at `[]` cannot represent the typed root. History and reader blame accept `[]`. |
 | `INVALID_BASE_HEADS` | `AdamantError` | `changeAt` or `batchAt` receives an empty head set or heads outside the document. |
 | `INVALID_CHANGE_BUNDLE` | `AdamantError` | A bundle has the wrong ID/lineage, invalid or mismatched bytes, duplicate changes, another root, missing dependencies, or otherwise cannot be safely applied to or repair stored history. |
 | `INVALID_BATCH` | `AdamantError` | A batch callback returns a thenable, a step callback returns a thenable, or a captured batch builder is used after the outer callback closes. |
@@ -122,7 +124,7 @@ contract.
 
 ## Runtime and data limits
 
-Adamant 0.0.0 is a technical spike with these explicit constraints:
+Adamant 0.1.1 has these explicit constraints:
 
 - Node.js 20 or newer; browser runtimes are not currently supported.
 - ESM package consumption through the package-root `import` export.

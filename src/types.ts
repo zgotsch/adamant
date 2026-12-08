@@ -190,3 +190,10 @@ export function asDocumentLineage(lineage: string): DocumentLineage {
 export function asAmHeads(amHeads: readonly string[]): AmHeads {
   return [...new Set(amHeads)].sort().map(asAmChangeHash);
 }
+
+/** Causal closure, parents first and eligible unrelated changes ordered by hash. */
+export interface HistoryResult<Metadata> {
+  /** Sorted, deduplicated requested heads; redundant ancestor heads are retained. */
+  readonly amHeads: AmHeads;
+  readonly changes: readonly ChangeInfo<Metadata>[];
+}

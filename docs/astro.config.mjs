@@ -50,6 +50,7 @@ export default defineConfig({
             { label: "Visible provenance", link: "/guides/provenance/" },
             { label: "Build a storage adapter", link: "/guides/storage/" },
             { label: "Exchange changes", link: "/guides/change-exchange/" },
+            { label: "Release preparation", link: "/guides/releases/" },
             {
               label: "Validation boundaries",
               link: "/guides/validation/",

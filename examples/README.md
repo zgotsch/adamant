@@ -88,3 +88,8 @@ checkpoints, and provenance graph were separate domain services. This example
 keeps those concerns out of the library and shows their Automerge primitives:
 immutable preview values, heads, `changeAt`, storage validation, and visible
 creator provenance.
+
+## History and reader
+
+Run `bun run example:history-reader` to create a historical batch and read its
+data, causal history, and UTF-16 blame through one captured reader.

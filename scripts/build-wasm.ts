@@ -1,4 +1,4 @@
-import { unlink } from "node:fs/promises";
+import { readFile, writeFile, unlink } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
 const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -41,3 +41,9 @@ try {
     throw error;
   }
 }
+
+// Preserve an explicit CommonJS boundary for the Node-targeted generated wrapper.
+const packagePath = `${generatedDirectory}/package.json`;
+const generatedPackage = JSON.parse(await readFile(packagePath, "utf8"));
+generatedPackage.type = "commonjs";
+await writeFile(packagePath, JSON.stringify(generatedPackage, null, 2) + "\n");

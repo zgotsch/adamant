@@ -133,3 +133,17 @@ Use raw Automerge transport only when missing metadata is an intentional state y
 :::tip[Use heads as a replication cursor]
 Persist the destination's acknowledged head set. On the next transfer, pass it as `amSinceHeads` to export only changes not reachable from that version.
 :::
+
+## History queries and reader observations
+
+Use `history({ amHeads })` to enumerate a saved version's causal closure.
+`exportChanges({ amSinceHeads })` continues to mean changes after a replication
+cursor; it does not gain a target-frontier option. Partial batch prefixes and
+tails retain their original indexes and declared size in both exchange and
+history. Shared storage validation checks membership uniqueness without
+removing import-time hash, dependency, and direct batch-predecessor checks.
+
+An imported sidecar repair may leave document heads unchanged. A reader that
+already observed that hash as missing keeps the missing observation; one that
+has not looked it up yet may see the repair. Create a new reader to explicitly
+refresh previously observed metadata. Reader document bytes never refresh.

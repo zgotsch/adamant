@@ -5,3 +5,4 @@ target/
 crates/adamant-wasm/target/
 *.tgz
 .DS_Store
+release-artifacts/

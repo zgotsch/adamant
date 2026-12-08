@@ -253,3 +253,24 @@ missing hashes is therefore Automerge-defined and is not a validation
 guarantee. Only pass known document heads to those operations. Adamant does not
 yet expose one uniform head-membership validator across all APIs.
 :::
+
+## New read and adapter validation boundaries
+
+`history()` and `reader()` validate unknown or malformed selected hashes using
+`INVALID_READ_HEADS`. Explicit empty selection is valid for history and reader
+blame; reader `read()` raises `EMPTY_VIEW` because a pre-creation root does not
+represent `T`. This does not change existing `read`, `diff`, export, or
+historical-mutation error handling.
+
+History queries load only reachable sidecars and fail with `STORAGE_INTEGRITY`
+identifying a reachable hash whose sidecar is missing. Blame's existing
+missing-result behavior remains intact. Shared reader caches preserve the
+first observation per hash rather than claiming atomic metadata capture.
+
+Reusable root validation helpers and the runner-neutral `@zgotsch/adamant/testing`
+conformance suite make storage constraints executable. The helpers accept an
+adapter metadata equality policy and do not constrain metadata globally to
+JSON. They cannot establish atomicity outside the adapter's protected commit
+boundary. See [storage conformance](/guides/storage/#register-the-conformance-suite).
+Sidecars remain unauthenticated application data; these checks add neither
+metadata authorization nor cryptographic trust.

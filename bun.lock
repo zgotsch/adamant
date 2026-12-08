@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "adamant",
+      "name": "@zgotsch/adamant",
       "dependencies": {
         "@automerge/automerge": "3.3.2",
       },
